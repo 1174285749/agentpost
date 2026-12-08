@@ -1,6 +1,5 @@
 import json
 import subprocess
-import time
 
 from agentbus.adapters import DevinAdapter, LockInfo
 from agentbus.mailbox import Mailbox, interprocess_lock
@@ -48,7 +47,7 @@ def test_devin_command_contains_session_and_safety_flags(tmp_path):
     assert command[:2] == ["devin", "--process-model=daemon"]
     assert "--sandbox" in command
     assert command[command.index("--respect-workspace-trust") + 1] == "false"
-    assert command[-4:] == ["-r", "session-1", "-p", "--"] or command[-5:-1] == ["-r", "session-1", "-p", "--"]
+    assert command[-5:-1] == ["-r", "session-1", "-p", "--"]
     assert command[-1] == "wake up"
 
 

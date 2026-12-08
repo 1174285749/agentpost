@@ -60,8 +60,8 @@ Business instructions for the recipient go here.
 Message ids are zero-padded, numeric, and unique across all inboxes and the
 archive. `status: open` means the recipient still owes work. After the work is
 actually handled, the recipient marks the letter `done` and moves it to
-`archive/`; `agentbus archive 0001` does both atomically enough for normal
-multi-process use.
+`archive/`; `agentbus archive 0001` does both under the interprocess lock
+shared with message-id allocation.
 
 A wake-up notification is deliberately not the business instruction. It only
 says “inspect your inbox”. Recipients must use the `status: open` letters as
@@ -166,7 +166,8 @@ One-shot mode, suitable for `launchd StartInterval`:
 </plist>
 ```
 
-Install it with `launchctl load ~/Library/LaunchAgents/com.example.agentbus.plist`.
+Use `command -v agentbus` for `/path/to/agentbus`, then install the plist with
+`launchctl load ~/Library/LaunchAgents/com.example.agentbus.plist`.
 
 ### 5. Devin delivery semantics
 

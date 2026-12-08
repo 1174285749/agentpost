@@ -367,6 +367,15 @@ class Mailbox:
                         roles.add(role)
         return sorted(roles)
 
+    def require_role(self, role: str) -> str:
+        validate_role(role)
+        if role not in self.discover_roles():
+            raise MailboxError(
+                "unknown role %r; initialize it with 'agentbus init --role %s' or create %s"
+                % (role, role, self.box_dir(role))
+            )
+        return role
+
     def letters_in_box(self, role: str) -> List[Letter]:
         directory = self.box_dir(role)
         if not directory.exists():
@@ -443,8 +452,7 @@ class Mailbox:
             in_reply_to = normalize_message_id(in_reply_to)
 
         self.ensure_layout()
-        if to not in self.discover_roles():
-            raise MailboxError("unknown role %r; initialize it with 'agentbus init --role %s' or create %s" % (to, to, self.box_dir(to)))
+        self.require_role(to)
         box = self.box_dir(to)
         box.mkdir(parents=True, exist_ok=True)
         lock_path = self.state_dir / "locks" / "send.lock"

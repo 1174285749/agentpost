@@ -178,6 +178,8 @@ def collect_letters(mailbox: Mailbox, role: Optional[str], status_filter: str) -
 
 def cmd_list(args: argparse.Namespace) -> int:
     mailbox = Mailbox(resolve_root(args.root))
+    if args.role:
+        mailbox.require_role(args.role)
     rows = collect_letters(mailbox, args.role, args.status)
     if args.json:
         print(json.dumps([letter.as_dict() for letter in rows], indent=2, ensure_ascii=False))
@@ -220,6 +222,7 @@ def cmd_wait(args: argparse.Namespace) -> int:
     if args.timeout < 0 or args.interval <= 0:
         raise AgentbusError("timeout must be non-negative and interval must be positive")
     mailbox = Mailbox(resolve_root(args.root))
+    mailbox.require_role(args.role)
     deadline = time.time() + args.timeout
     while True:
         found = mailbox.open_letters(args.role)
