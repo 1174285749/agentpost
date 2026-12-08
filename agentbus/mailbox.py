@@ -23,6 +23,7 @@ STATE_DIR = "state"
 ROLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 KEY_RE = re.compile(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$")
 ID_PREFIX_RE = re.compile(r"^(\d+)")
+PLAIN_SCALAR_RE = re.compile(r"^[\w][\w .()/@+-]*$")
 
 
 class AgentbusError(Exception):
@@ -145,6 +146,25 @@ def interprocess_lock(path: Path, blocking: bool = True) -> Iterator[object]:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
+def parse_scalar(value: str) -> str:
+    scalar = value.strip()
+    if len(scalar) >= 2 and scalar.startswith('"') and scalar.endswith('"'):
+        try:
+            decoded = json.loads(scalar)
+        except json.JSONDecodeError:
+            return scalar
+        if isinstance(decoded, str):
+            return decoded
+    return scalar
+
+
+def format_scalar(value: object) -> str:
+    scalar = clean_scalar(value)
+    if PLAIN_SCALAR_RE.fullmatch(scalar):
+        return scalar
+    return json.dumps(scalar, ensure_ascii=False)
+
+
 def parse_metadata_lines(lines: List[str]) -> Dict[str, str]:
     metadata: Dict[str, str] = {}
     for line in lines:
@@ -152,7 +172,7 @@ def parse_metadata_lines(lines: List[str]) -> Dict[str, str]:
         if not match:
             continue
         key, value = match.groups()
-        metadata[key.lower()] = value.strip()
+        metadata[key.lower()] = parse_scalar(value)
     return metadata
 
 
@@ -197,7 +217,7 @@ def load_letter(path: Path) -> Letter:
 def render_letter(metadata: Dict[str, str], body: str) -> str:
     lines = ["---"]
     for key, value in metadata.items():
-        lines.append("%s: %s" % (key, clean_scalar(value)))
+        lines.append("%s: %s" % (key, format_scalar(value)))
     lines.extend(["---", "", body.rstrip("\n")])
     return "\n".join(lines).rstrip("\n") + "\n"
 

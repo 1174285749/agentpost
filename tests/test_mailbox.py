@@ -35,10 +35,20 @@ def test_send_writes_frontmatter_and_open_status(tmp_path):
     assert "from: beta\n" in text
     assert "type: note\n" in text
     assert "status: open\n" in text
-    assert "subject: Hello: world\n" in text
+    assert 'subject: "Hello: world"\n' in text
     metadata, body = split_frontmatter(text)
     assert metadata["status"] == "open"
+    assert metadata["subject"] == "Hello: world"
     assert body == "first line\nsecond line\n"
+
+
+def test_unsafe_frontmatter_values_are_yaml_compatible_quoted_strings(tmp_path):
+    mailbox = Mailbox(tmp_path)
+    mailbox.init(["alpha"])
+    letter = mailbox.send("alpha", "tester", "note", 'say: "hi" # now', "body")
+    text = letter.path.read_text()
+    assert r'subject: "say: \"hi\" # now"' in text
+    assert load_letter(letter.path).subject == 'say: "hi" # now'
 
 
 def test_ids_are_global_across_boxes_and_archive(tmp_path):
