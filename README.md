@@ -14,9 +14,13 @@ v0 includes one wake-up adapter, for the Devin CLI. The adapter interface is in
 Python 3.9 or newer is required.
 
 ```sh
-python3 -m pip install .
+python3 -m pip install --user .
 agentbus --version
 ```
+
+If the `agentbus` script is not on `PATH`, use `python3 -m agentbus` instead or
+add pip's user script directory to `PATH` (`~/Library/Python/3.x/bin` on macOS,
+`~/.local/bin` on most Linux systems).
 
 For development, run the CLI without installing:
 
@@ -80,7 +84,32 @@ existing role configuration is not overwritten.
 
 ### 2. Route roles to sessions
 
-Edit `/path/to/bus-root/agentbus.json`:
+Create or reuse one persistent Devin session for each role. The session's
+working directory determines what the role can read and write. To inspect the
+sessions belonging to a workspace:
+
+```sh
+cd /path/to/recipient/workspace
+devin list --format json
+```
+
+A non-interactive print turn can create a persistent local session that later
+accepts wake-ups:
+
+```sh
+devin --process-model=daemon \
+  --respect-workspace-trust false \
+  -p -- "You are the worker role. Read your role instructions here."
+```
+
+Give the recipient durable role instructions in its initial prompt or workspace
+rules. At minimum it must understand that agentbus notifications are only
+wake-ups, that `status: open` letters are the work items, and that processed
+letters must be archived. If the recipient runs with Devin sandboxing, make
+sure the mailbox root is inside a writable workspace scope; otherwise it may
+read mail but fail to archive it.
+
+Put each resulting session id in `/path/to/bus-root/agentbus.json`:
 
 ```json
 {
@@ -132,6 +161,11 @@ agentbus archive 0001
 `--body`.
 
 ### 4. Run the watchdog
+
+Run the watchdog on the host (or in launchd), not inside one of the recipient
+agent sessions. A sandboxed agent may be unable to write Devin session state or
+inject into another session, while the host watchdog can retry delivery
+independently.
 
 A send-time wake-up can lose a race with a busy or locked session. The watchdog
 is the idempotent backstop: it scans every role, and queues another wake-up for
