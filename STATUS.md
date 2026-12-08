@@ -10,6 +10,7 @@ Status date: 2026-12-08
 - Asynchronous send-time notification plus an idempotent watchdog suitable for one-shot `launchd` execution or continuous operation.
 - Concise external-integration documentation in `README.md`; MIT license; maintainer notes in `AGENTS.md`.
 - Local Git repository initialized on `main` with small commits.
+- Private GitHub repository created and `main` pushed: https://github.com/1174285749/agentbus
 
 ## Verification performed
 
@@ -23,14 +24,15 @@ Status date: 2026-12-08
   - `watch --once` saw the still-open letter and queued a second notification;
   - the stub recorded exactly the expected two wake-up calls.
 
-## Blocked / incomplete
+## Remaining limitations
 
-- GitHub repository creation and push are not complete. The configured `gh` account has an invalid keyring token; `gh auth status` instructs re-authentication. SSH probing also did not prove access to an existing remote repository.
+- No acceptance blocker remains. The smoke used an echo executable as the Devin stub, as allowed; the first production use should still validate one real Devin session end to end.
+- Only the Devin adapter is implemented, intentionally. Other harness adapters are future work behind the existing interface.
+- In this shell, Go-based GitHub API commands needed `SSL_CERT_FILE=/etc/ssl/cert.pem` for certificate verification. The remote repository was nevertheless created and verified as `PRIVATE` with default branch `main`.
 
 ## Suggested next steps
 
-1. Re-authenticate GitHub CLI, then run:
-   `gh repo create agentbus --private --source . --remote origin --push`
-2. Install the package in the consuming environment and create one mailbox root with real role routing entries.
-3. Configure a one-shot launchd watchdog with `StartInterval` around 120 seconds.
+1. Install the package in the consuming environment and create one mailbox root with real role routing entries.
+2. Configure a one-shot launchd watchdog with `StartInterval` around 120 seconds.
+3. Run one real Devin-session smoke before relying on unattended operation.
 4. After the first live multi-session run, tune retry counts/delays only if observed transport behavior requires it.
