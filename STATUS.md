@@ -17,12 +17,13 @@ Status date: 2026-12-08
 - `pytest -q`: **23 passed**.
 - Python 3.9 bytecode compilation: passed.
 - Package build/install smoke with `pip install --no-build-isolation --no-deps --target ... .`: passed; `agentbus 0.1.0` starts.
-- Real filesystem smoke in `/tmp/claude/agentbus-smoke.2TgZA9`:
+- Real filesystem smoke in a temporary directory under `/tmp`:
   - initialized a test mailbox;
   - sent a letter;
   - asynchronous notification reached an echo executable used as a Devin stub;
   - `watch --once` saw the still-open letter and queued a second notification;
-  - the stub recorded exactly the expected two wake-up calls.
+  - after `archive 0001`, a further watchdog scan queued no additional notification;
+  - the stub recorded exactly two wake-up calls, as expected.
 
 ## Remaining limitations
 
