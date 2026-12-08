@@ -257,7 +257,15 @@ def test_notification_prompt_more_count_excludes_shown_letters(tmp_path):
 
 def test_child_environment_includes_launchd_tool_paths(monkeypatch):
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("DEVIN_SANDBOX", "1")
+    monkeypatch.setenv("DEVIN_PERMISSION_MODE", "dangerous")
+    monkeypatch.setenv("DEVIN_MODEL", "test-model")
+    monkeypatch.setenv("DEVIN_TRACEPARENT", "trace")
     env = child_environment()
+    assert "DEVIN_SANDBOX" not in env
+    assert "DEVIN_PERMISSION_MODE" not in env
+    assert "DEVIN_MODEL" not in env
+    assert "DEVIN_TRACEPARENT" not in env
     parts = env["PATH"].split(":")
     assert str(Path.home() / ".local" / "bin") in parts
     assert "/usr/sbin" in parts

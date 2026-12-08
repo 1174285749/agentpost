@@ -156,6 +156,8 @@ class Notifier:
 
 def child_environment() -> dict:
     env = dict(os.environ)
+    for key in ("DEVIN_SANDBOX", "DEVIN_PERMISSION_MODE", "DEVIN_MODEL", "DEVIN_TRACEPARENT"):
+        env.pop(key, None)
     package_parent = str(Path(__file__).resolve().parent.parent)
     existing_pythonpath = env.get("PYTHONPATH")
     parts = [package_parent]
