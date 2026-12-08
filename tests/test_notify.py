@@ -213,6 +213,36 @@ def test_duplicate_notify_exits_without_injection(tmp_path):
     assert calls == []
 
 
+def test_open_letters_are_rescanned_after_session_unlock(tmp_path):
+    mailbox = Mailbox(tmp_path)
+    mailbox.init(["alpha"])
+    configure_target(mailbox)
+    letter = mailbox.send("alpha", "tester", "note", "work", "body")
+    lock = LockInfo(pid=123, command="devin acp", path=tmp_path / "session.lock")
+    checks = []
+
+    class UnlockingAdapter(DevinAdapter):
+        def active_lock(self, target):
+            checks.append("check")
+            return lock if len(checks) == 1 else None
+
+        def wake(self, target, prompt, process_model=None):
+            raise AssertionError("must not inject for a letter already archived during the lock wait")
+
+    def sleep_and_archive(seconds):
+        mailbox.archive(letter.message_id)
+
+    result = Notifier(
+        mailbox,
+        adapter=UnlockingAdapter(home=tmp_path / "home"),
+        sleep=sleep_and_archive,
+        log=lambda line: None,
+    ).notify("alpha", fast_options(lock_attempts=1))
+
+    assert result == 0
+    assert len(checks) == 2
+
+
 def test_notification_prompt_is_wake_up_notice_not_business_instruction(tmp_path):
     mailbox = Mailbox(tmp_path)
     mailbox.init(["alpha"])

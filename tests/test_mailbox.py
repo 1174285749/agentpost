@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from agentbus.mailbox import Mailbox, MailboxError, load_letter, split_frontmatter
+from agentbus.mailbox import Mailbox, MailboxError, load_letter, replace_metadata_value, split_frontmatter
 
 
 def test_init_creates_layout_and_config(tmp_path):
@@ -90,6 +90,11 @@ def test_legacy_unfenced_letter_is_readable_and_archived(tmp_path):
     assert archived.body == "legacy body\n"
     text = archived.path.read_text()
     assert text.startswith("id: 0009\n")
+
+
+def test_metadata_insert_handles_missing_trailing_newline():
+    updated = replace_metadata_value("id: 0001", "status", "done")
+    assert updated == "id: 0001\nstatus: done\n"
 
 
 def test_send_to_unknown_role_is_rejected(tmp_path):

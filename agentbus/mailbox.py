@@ -249,6 +249,8 @@ def replace_metadata_value(text: str, key: str, value: str) -> str:
             lines[index] = replacement + newline
             return "".join(lines)
 
+    if insert_at > 0 and not lines[insert_at - 1].endswith("\n"):
+        lines[insert_at - 1] += "\n"
     lines.insert(insert_at, replacement + "\n")
     return "".join(lines)
 

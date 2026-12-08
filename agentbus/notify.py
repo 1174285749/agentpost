@@ -122,6 +122,11 @@ class Notifier:
                     errors.append(message)
                     return 5
 
+                letters = self.mailbox.open_letters(role)
+                if not letters:
+                    self._log("to-%s has no open messages after session unlock; stopping" % role)
+                    return 0
+
                 prompt = notification_prompt(self.mailbox, role, letters)
                 suffix = " attempt %d" % attempt if attempt > 1 else ""
                 self._log("notify %s via %s%s" % (role, label, suffix))
