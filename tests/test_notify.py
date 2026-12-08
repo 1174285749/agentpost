@@ -244,6 +244,17 @@ def test_open_letters_are_rescanned_after_session_unlock(tmp_path):
     assert len(checks) == 2
 
 
+def test_notification_prompt_more_count_excludes_shown_letters(tmp_path):
+    mailbox = Mailbox(tmp_path)
+    mailbox.init(["alpha"])
+    letters = [mailbox.send("alpha", "tester", "note", "work %02d" % index, "") for index in range(11)]
+
+    prompt = notification_prompt(mailbox, "alpha", letters)
+
+    assert "and 1 more" in prompt
+    assert "work-10" not in prompt
+
+
 def test_child_environment_includes_launchd_tool_paths(monkeypatch):
     monkeypatch.setenv("PATH", "/usr/bin:/bin")
     env = child_environment()

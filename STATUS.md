@@ -14,7 +14,7 @@ Status date: 2026-12-08
 
 ## Verification performed
 
-- `pytest -q`: **18 passed**.
+- `pytest -q`: **23 passed**.
 - Python 3.9 bytecode compilation: passed.
 - Package build/install smoke with `pip install --no-build-isolation --no-deps --target ... .`: passed; `agentbus 0.1.0` starts.
 - Real filesystem smoke in `/tmp/claude/agentbus-smoke.2TgZA9`:

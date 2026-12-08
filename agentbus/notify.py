@@ -33,7 +33,7 @@ def output_tail(output: str, lines: int = 8) -> str:
 def notification_prompt(mailbox: Mailbox, role: str, letters: List[Letter]) -> str:
     shown = ", ".join(letter.path.stem for letter in letters[:10])
     if len(letters) > 10:
-        shown += " and %d more" % len(letters)
+        shown += " and %d more" % (len(letters) - 10)
     box = mailbox.box_dir(role)
     archive = mailbox.archive_dir
     archive_cmd = "agentbus --root %s archive 0001" % shlex.quote(str(mailbox.root))
