@@ -1,9 +1,10 @@
 import json
 import subprocess
+from pathlib import Path
 
 from agentbus.adapters import DevinAdapter, LockInfo
 from agentbus.mailbox import Mailbox, interprocess_lock
-from agentbus.notify import Notifier, NotifyOptions, notification_prompt
+from agentbus.notify import Notifier, NotifyOptions, child_environment, notification_prompt
 
 
 def completed(returncode=0, stdout=""):
@@ -241,6 +242,15 @@ def test_open_letters_are_rescanned_after_session_unlock(tmp_path):
 
     assert result == 0
     assert len(checks) == 2
+
+
+def test_child_environment_includes_launchd_tool_paths(monkeypatch):
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    env = child_environment()
+    parts = env["PATH"].split(":")
+    assert str(Path.home() / ".local" / "bin") in parts
+    assert "/usr/sbin" in parts
+    assert env["PATH"].startswith("/usr/bin:/bin")
 
 
 def test_notification_prompt_is_wake_up_notice_not_business_instruction(tmp_path):

@@ -163,7 +163,13 @@ def child_environment() -> dict:
         parts.append(existing_pythonpath)
     env["PYTHONPATH"] = os.pathsep.join(parts)
 
-    extra_path = [str(Path.home() / ".local" / "bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+    extra_path = [
+        str(Path.home() / ".local" / "bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/sbin",
+    ]
     env["PATH"] = os.pathsep.join([env.get("PATH", "/usr/bin:/bin")] + extra_path)
     return env
 
