@@ -6,21 +6,36 @@ recipient session to inspect its inbox. The mailbox directory is the source of
 truth: no database, broker, or runtime dependency beyond the Python standard
 library.
 
-v0 includes one wake-up adapter, for the Devin CLI. The adapter interface is in
-`agentbus/adapters.py` so other harnesses can be added later.
+On top of the mailbox, `agentbus` manages a **team**: which roles exist, what
+each role is for, and which agent session plays it. You edit one configuration
+file; `agentbus up` converges reality to it — sessions, terminal windows, and
+the watchdog — like `docker compose up` converges to `docker-compose.yml`.
+
+v0/v1 included one wake-up adapter, for the Devin CLI. The adapter interface
+is in `agentbus/adapters.py` so other harnesses can be added later.
 
 ## Install
 
-Python 3.9 or newer is required.
+Python 3.9 or newer is required, plus the Devin CLI (`devin`) logged in.
 
 ```sh
-python3 -m pip install --user .
-agentbus --version
+pipx install agentbus          # once published to PyPI
+# or, from a checkout:
+python3 -m pip install --user /path/to/agentbus
 ```
 
 If the `agentbus` script is not on `PATH`, use `python3 -m agentbus` instead or
 add pip's user script directory to `PATH` (`~/Library/Python/3.x/bin` on macOS,
 `~/.local/bin` on most Linux systems).
+
+Verify the host is ready:
+
+```sh
+agentbus doctor
+```
+
+`doctor` checks the Python version, the Devin CLI and its login, and Terminal
+automation permission, printing a concrete fix for anything that fails.
 
 For development, run the CLI without installing:
 
@@ -29,20 +44,101 @@ PYTHONPATH=/path/to/agentbus python3 -m agentbus --help
 pytest
 ```
 
+## Quick start
+
+```sh
+agentbus new ~/myteam      # questionnaire: team name, roles, duties, directories
+agentbus up                # create sessions, open windows, start the watchdog
+```
+
+`new` only writes `~/myteam/team.json` (or pass a path: `agentbus new PATH`).
+`up` then:
+
+1. creates one persistent Devin session per role that lacks one — the first
+   message each session sees explains the mailbox protocol and its duty;
+2. generates `ROLES.md` (the roster every role re-reads on wake-up) and a
+   `launchers/<role>.command` script per role;
+3. opens a Terminal window per role (macOS; skipped with `--no-windows`);
+4. starts the background watchdog, which re-notifies roles that still have
+   open mail.
+
+Use `agentbus up --dry-run` to preview actions without executing them.
+
+From then on you can simply talk in any role's window. Roles also talk to
+each other: a letter written with `agentbus send` wakes the recipient, who
+processes it and archives it — no human relay needed.
+
+Everyday commands:
+
+```sh
+agentbus status            # sessions, windows, open letters, watchdog state
+agentbus say coder "please look at the queue"   # letter from you, archived history
+agentbus open coder        # open just one role's window
+agentbus down              # stop the watchdog; sessions and letters are kept
+agentbus up                # resume everything later
+```
+
+## Maintenance: roles change, config stays single-source
+
+You only ever edit `team.json` — by hand or through the interactive commands.
+Session ids live in `state/state.json` and are maintained by the program;
+`ROLES.md` and launchers are generated. Never hand-edit generated files.
+
+| change | how | what `up` does |
+|---|---|---|
+| add a role | `agentbus role add` (or edit team.json) | creates its session and window |
+| change a duty | `agentbus role edit coder` | regenerates `ROLES.md`; roles re-read it on every wake-up, no rebuild needed |
+| change sandbox/permissions/model | edit team.json | applies to the next window/wake-up |
+| change working directory | edit team.json | sessions are tied to their directory; use `reset` for a clean rebuild |
+| remove a role | `agentbus role remove coder` | refuses while open letters exist; `--reassign-to planner` hands them over |
+| rename a role | `agentbus role rename coder dev` | moves the inbox and session routing, history kept |
+| replace a broken/bloated session | `agentbus reset coder` | new session reads `state/handoff/coder.md` plus open letters first; old session is kept, not deleted |
+| upgrade agentbus | `pipx upgrade agentbus` | the next `up` migrates state formats if needed, with backups in `state/backups/` |
+
+Safety rules: nothing deletes sessions or letters automatically; every
+config/state rewrite leaves a backup in `state/backups/`.
+
+## team.json
+
+```json
+{
+  "version": 2,
+  "team": "myteam",
+  "defaults": { "sandbox": true },
+  "roles": {
+    "planner":  { "cwd": "~/proj", "duty": "talk to the user, split work, verify results" },
+    "coder":    { "cwd": "~/proj", "duty": "implement what planner assigns, reply when done" },
+    "reviewer": { "cwd": "~/proj", "duty_file": "duties/reviewer.md", "sandbox": false }
+  }
+}
+```
+
+- `cwd` is required per role: the session's working directory, which decides
+  what the role can read and write.
+- `duty` is one or two sentences inline; `duty_file` (relative to the team
+  root) is for longer texts. Use exactly one of them.
+- Optional per-role or in `defaults`: `sandbox` (default true),
+  `permission_mode`, `process_model` (default `daemon`),
+  `respect_workspace_trust` (default false), `model`, `devin_executable`,
+  `harness` (default `devin`).
+
 ## Mailbox layout
 
-A mailbox root looks like this:
-
 ```text
-bus-root/
-  agentbus.json             # role -> wake-up target routing config
+myteam/
+  team.json               # the only file you edit
+  ROLES.md                # generated roster; roles re-read it on wake-up
+  launchers/<role>.command
   mailbox/
-    to-worker/              # letters waiting for the worker role
-    to-planner/
-    archive/                # completed letters; ids remain globally unique
+    to-<role>/            # letters waiting for that role
+    archive/              # completed letters; ids remain globally unique
   state/
-    locks/                  # flock files; stale files are harmless
-    notify.log              # asynchronous notification log
+    state.json            # which session plays which role (program-maintained)
+    locks/                # flock files; stale files are harmless
+    notify.log            # asynchronous notification log
+    watchdog.pid|log
+    backups/              # config/state backups
+    handoff/<role>.md     # generated by `agentbus reset`
 ```
 
 Letters are markdown files with one-line frontmatter:
@@ -68,159 +164,87 @@ actually handled, the recipient marks the letter `done` and moves it to
 shared with message-id allocation.
 
 A wake-up notification is deliberately not the business instruction. It only
-says “inspect your inbox”. Recipients must use the `status: open` letters as
+says "inspect your inbox". Recipients must use the `status: open` letters as
 the authoritative work items and must not merely acknowledge the wake-up text.
 
-## Minimal integration for another project
+## Sending letters directly
 
-### 1. Initialize a root
-
-```sh
-agentbus init /path/to/bus-root --roles planner worker
-```
-
-You can add a role later with `agentbus init /path/to/bus-root --role reviewer`;
-existing role configuration is not overwritten.
-
-### 2. Route roles to sessions
-
-Create or reuse one persistent Devin session for each role. The session's
-working directory determines what the role can read and write. To inspect the
-sessions belonging to a workspace:
+Agents use these commands; you can too:
 
 ```sh
-cd /path/to/recipient/workspace
-devin list --format json
-```
+export AGENTBUS_ROOT=~/myteam     # or pass --root to each command
 
-A non-interactive print turn can create a persistent local session that later
-accepts wake-ups:
-
-```sh
-devin --process-model=daemon \
-  --respect-workspace-trust false \
-  -p -- "You are the worker role. Read your role instructions here."
-```
-
-Give the recipient durable role instructions in its initial prompt or workspace
-rules. At minimum it must understand that agentbus notifications are only
-wake-ups, that `status: open` letters are the work items, and that processed
-letters must be archived. If the recipient runs with Devin sandboxing, make
-sure the mailbox root is inside a writable workspace scope; otherwise it may
-read mail but fail to archive it.
-
-Put each resulting session id in `/path/to/bus-root/agentbus.json`:
-
-```json
-{
-  "version": 1,
-  "roles": {
-    "worker": {
-      "adapter": "devin",
-      "cwd": "/path/to/recipient/workspace",
-      "session_id": "existing-devin-session-id",
-      "sandbox": false,
-      "process_model": "daemon",
-      "respect_workspace_trust": false
-    }
-  }
-}
-```
-
-Changing which session plays a role is only a routing-config edit; the mailbox
-and letters do not change. Optional target fields:
-
-- `devin_executable`: absolute path or command name, default `devin`
-- `process_model`: omit or set to an empty string to try the CLI default first
-  and then `daemon`; set `daemon` or `in-process` to use only that model
-- `sandbox`: pass `--sandbox` to Devin when true
-- `respect_workspace_trust`: when false, pass `--respect-workspace-trust false`
-
-### 3. Send and process letters
-
-Either pass `--root` to each command or export `AGENTBUS_ROOT`:
-
-```sh
-export AGENTBUS_ROOT=/path/to/bus-root
-
-agentbus send \
-  --to worker \
-  --from planner \
-  --type task \
-  --subject "inspect the queue" \
-  --body-file letter.md
-
-agentbus list worker
+agentbus send --to worker --from planner --type task \
+  --subject "inspect the queue" --body-file letter.md
+agentbus list worker              # open letters; --status all for everything
 agentbus read 0001
-agentbus wait worker --timeout 300
 agentbus archive 0001
+agentbus wait worker --timeout 300
 ```
 
 `send` writes the letter first, then queues an asynchronous wake-up. Use
-`--no-notify` for batch imports or tests. Body text can also come from stdin or
-`--body`.
+`--no-notify` for batch imports or tests. Body text can also come from stdin
+or `--body`. Root resolution: `--root`, else `AGENTBUS_ROOT`, else the nearest
+parent directory containing `team.json` or `agentbus.json`.
 
-### 4. Run the watchdog
+## The watchdog
 
-Run the watchdog on the host (or in launchd), not inside one of the recipient
-agent sessions. A sandboxed agent may be unable to write Devin session state or
-inject into another session, while the host watchdog can retry delivery
-independently.
-
-A send-time wake-up can lose a race with a busy or locked session. The watchdog
-is the idempotent backstop: it scans every role, and queues another wake-up for
-roles that still have open mail. Per-role flock files prevent duplicate active
+A send-time wake-up can lose a race with a busy session. The watchdog is the
+idempotent backstop: it scans every role, and queues another wake-up for roles
+that still have open mail. Per-role flock files prevent duplicate active
 notifiers.
 
-Continuous mode:
+Two ways to run it — both on the host, never inside an agent session:
+
+- **default**: `agentbus up` starts a background process, `agentbus down`
+  stops it. Simple, but it does not survive logout or reboot.
+- **resident**: `agentbus watchdog install` registers a launchd job on macOS
+  (`StartInterval` 120s, `RunAtLoad`), surviving reboots. Remove it with
+  `agentbus watchdog uninstall`; check with `agentbus watchdog status`.
+
+Manual diagnostics:
 
 ```sh
-agentbus --root /path/to/bus-root watch --interval 120
+agentbus notify worker --max-attempts 2 --retry-delay 10 --lock-attempts 1 --lock-retry-delay 10
 ```
 
-One-shot mode, suitable for `launchd StartInterval`:
+Logs are in `state/notify.log` and `state/watchdog.log`.
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>com.example.agentbus</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/path/to/agentbus</string>
-    <string>--root</string><string>/path/to/bus-root</string>
-    <string>watch</string><string>--once</string>
-  </array>
-  <key>StartInterval</key><integer>120</integer>
-  <key>RunAtLoad</key><true/>
-  <key>StandardOutPath</key><string>/path/to/bus-root/state/watch.log</string>
-  <key>StandardErrorPath</key><string>/path/to/bus-root/state/watch.log</string>
-</dict>
-</plist>
-```
-
-Use `command -v agentbus` for `/path/to/agentbus`, then install the plist with
-`launchctl load ~/Library/LaunchAgents/com.example.agentbus.plist`.
-
-### 5. Devin delivery semantics
+## Devin delivery semantics
 
 The Devin adapter does not treat exit code 0 as proof of delivery. It also
 checks the combined output for known busy or transport failure text such as
 `Wait for the current turn`; those attempts are retried with bounded backoff.
 Before injecting, it inspects the Devin session lock and avoids in-process
-clients that still hold the session open. If the lock does not clear within the
-bounded lock retry window, `notify` exits 5 so a later watchdog round can try
-again.
+clients that still hold the session open. If the lock does not clear within
+the bounded lock retry window, `notify` exits 5 so a later watchdog round can
+try again.
 
-Manual diagnostic command:
+Windows must be opened in daemon mode (`--process-model=daemon`, which the
+generated launchers use): only then can other processes append messages to the
+same session while you chat in it. A window opened in plain in-process mode
+holds the session lock and blocks wake-ups.
 
-```sh
-agentbus --root /path/to/bus-root notify worker \
-  --max-attempts 2 \
-  --retry-delay 10 \
-  --lock-attempts 1 \
-  --lock-retry-delay 10
-```
+## Migrating a v0 root
 
-Logs are in `/path/to/bus-root/state/notify.log`.
+In a directory with a legacy `agentbus.json`, run `agentbus migrate` (or just
+`agentbus up`, which offers migration automatically). Roles and sessions move
+into `team.json`/`state/state.json`; the legacy file is kept in
+`state/backups/`. Letters, archive, and logs are untouched. The legacy
+commands `init`, `send`, `list`, `read`, `archive`, `wait`, `notify`, `watch`
+keep working on both formats.
+
+## Operational constraints
+
+- Nested Devin CLI calls cannot complete TLS verification inside restrictive
+  macOS agent sandboxes (`OSStatus -26276` against the system trust service).
+  Run watchdogs and `agentbus up` on the host, not inside a sandboxed session.
+- Terminal windows are opened via osascript on macOS. On other platforms `up`
+  prints the launcher paths for you to run manually.
+- Only the Devin adapter is implemented, intentionally. Other harness adapters
+  are future work behind the existing interface.
+- The Devin adapter waits for the recipient print turn to finish. If the
+  recipient or daemon is externally interrupted after doing the work but
+  before finalizing the response, the notifier can conservatively record
+  failure; the watchdog tolerates this by retrying only while open mail
+  remains.
