@@ -61,8 +61,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     send = subparsers.add_parser("send", help="write a letter and queue a wake-up notification")
     add_root_argument(send, suppress_default=True)
-    send.add_argument("--to", required=True, help="recipient role")
-    send.add_argument("--from", dest="sender", required=True, help="sender name or role")
+    send.add_argument("to_positional", nargs="?", metavar="to", help="recipient role (positional; --to also accepted)")
+    send.add_argument("--to", dest="to_flag", help="recipient role")
+    send.add_argument("--from", dest="sender", default="user", help="sender name or role (default: user)")
     send.add_argument("--type", default="message", help="letter type (default: message)")
     send.add_argument("--subject", required=True, help="one-line subject")
     body = send.add_mutually_exclusive_group()
@@ -235,9 +236,12 @@ def read_body(args: argparse.Namespace) -> str:
 
 
 def cmd_send(args: argparse.Namespace) -> int:
+    to = args.to_flag or args.to_positional
+    if not to:
+        raise TeamError("recipient required: agentpost send <role> (or --to <role>)")
     mailbox = open_mailbox(resolve_root(args.root))
     letter = mailbox.send(
-        to=args.to,
+        to=to,
         sender=args.sender,
         message_type=args.type,
         subject=args.subject,
@@ -247,8 +251,8 @@ def cmd_send(args: argparse.Namespace) -> int:
     print(letter.path)
     if not args.no_notify:
         try:
-            queue_notification(mailbox, args.to)
-            print("queued notification: %s" % args.to)
+            queue_notification(mailbox, to)
+            print("queued notification: %s" % to)
         except Exception as exc:
             print("warning: letter was written but notification could not be queued: %s" % exc, file=sys.stderr)
     return 0

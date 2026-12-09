@@ -152,3 +152,18 @@ def test_doctor_success_points_to_next_step(tmp_path, capsys):
     if rc == 0:
         assert "next step" in out
         assert "agentpost guide" in out
+
+
+def test_send_positional_recipient_and_default_sender(tmp_path, monkeypatch):
+    import json as jsonlib
+    from agentpost.cli import main
+    root = tmp_path / "team"
+    root.mkdir()
+    (root / "team.json").write_text(jsonlib.dumps({"team": "t", "roles": {"dev": {"cwd": "/tmp", "sandbox": False}}}))
+    rc = main(["--root", str(root), "send", "dev", "--type", "task", "--subject", "hi", "--body", "body text", "--no-notify"])
+    assert rc == 0
+    letters = list((root / "mailbox" / "to-dev").glob("*.json"))
+    assert len(letters) == 1
+    data = jsonlib.loads(letters[0].read_text())
+    assert data["to"] == "dev"
+    assert data["from"] == "user"
