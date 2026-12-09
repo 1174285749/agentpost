@@ -7,3 +7,5 @@
 - Keep notification and watchdog operations idempotent. Lock files under `state/locks/` may remain on disk; correctness comes from `flock`, not file absence.
 - `docs/founding-brief.md` and `open-agentpost.command` are local untracked files, not project documentation.
 - Commit directly to `main` in small steps unless the user asks for another workflow.
+- Version lives only in `agentpost/__init__.py` (`__version__`); pyproject reads it dynamically. Never write the version into pyproject.toml by hand.
+- Installing on this machine: python3.11 can `pip install --user .` directly, but the CLT python3.9's pip (21.x) cannot parse modern pyproject metadata and produces a broken `UNKNOWN-0.0.0` install. Build the wheel first (`python3.11 -m pip wheel -w dist .`) and install the wheel file with `/usr/bin/python3 -m pip install --user dist/agentpost-<v>-py3-none-any.whl`.

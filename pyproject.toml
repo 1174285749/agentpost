@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentpost"
-version = "0.4.0"
+dynamic = ["version"]
 description = "Filesystem mailboxes and wake-up notifications for persistent agent sessions"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -39,3 +39,6 @@ include = ["agentpost*"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q"
+
+[tool.setuptools.dynamic]
+version = { attr = "agentpost.__version__" }
