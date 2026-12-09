@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Iterable, List, Optional
 
-from . import __version__, hostsetup, lifecycle, roles as role_ops
+from . import __version__, hostsetup, lifecycle, roles as role_ops, teardown as teardown_ops
 from .mailbox import AgentpostError, Letter, Mailbox
 from .notify import Notifier, NotifyOptions, queue_notification
 from .team import TeamError, find_root, migrate_v0, open_mailbox
@@ -168,6 +168,19 @@ def build_parser() -> argparse.ArgumentParser:
     role_rename.add_argument("old")
     role_rename.add_argument("new")
     role_rename.set_defaults(func=cmd_role_rename)
+
+    teardown = subparsers.add_parser(
+        "teardown",
+        help="finish a lane: stop watchdogs, kill lane processes, delete sessions, archive and remove the root",
+    )
+    add_root_argument(teardown, suppress_default=True)
+    teardown.add_argument("--dry-run", action="store_true", help="print the plan without executing it")
+    teardown.add_argument("--force", action="store_true", help="proceed even if open letters remain")
+    teardown.add_argument("--keep-sessions", action="store_true", help="do not delete Devin sessions")
+    teardown.add_argument("--keep-dir", action="store_true", help="archive and clean up, but keep the root directory")
+    teardown.add_argument("--no-archive", action="store_true", help="skip the tar.gz archive (letters are lost when the root is removed)")
+    teardown.add_argument("--archive-dir", help="directory for the tar.gz archive (default: parent of the root)")
+    teardown.set_defaults(func=cmd_teardown)
 
     doctor = subparsers.add_parser("doctor", help="check host prerequisites and print fixes")
     doctor.set_defaults(func=cmd_doctor)
@@ -423,6 +436,18 @@ def cmd_role_remove(args: argparse.Namespace) -> int:
 def cmd_role_rename(args: argparse.Namespace) -> int:
     role_ops.rename_role(resolve_root(args.root), args.old, args.new)
     return 0
+
+
+def cmd_teardown(args: argparse.Namespace) -> int:
+    return teardown_ops.teardown(
+        resolve_root(args.root),
+        dry_run=args.dry_run,
+        force=args.force,
+        keep_sessions=args.keep_sessions,
+        keep_dir=args.keep_dir,
+        archive=not args.no_archive,
+        archive_dir=Path(args.archive_dir) if args.archive_dir else None,
+    )
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
