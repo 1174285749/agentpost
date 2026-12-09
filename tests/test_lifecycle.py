@@ -299,3 +299,41 @@ def test_reset_role_writes_handoff_and_replaces_session(workspace):
     state = json.loads((root / "state" / "state.json").read_text())
     assert state["sessions"]["coder"]["previous"][0]["session_id"] == old_session
     assert "taking over this role" in env.created["coder"][1]
+
+
+def test_sandbox_scope_warning_and_clear(tmp_path):
+    from agentbus.lifecycle import sandbox_scope_warnings
+
+    root = tmp_path / "team"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    inside = root / "proj"
+    inside.mkdir(parents=True)
+
+    write_team(root, {
+        "out": {"cwd": str(outside), "sandbox": True},
+        "in": {"cwd": str(tmp_path), "sandbox": True},
+        "free": {"cwd": str(outside), "sandbox": False},
+    })
+    warnings = sandbox_scope_warnings(root, load_team(root))
+    assert len(warnings) == 1
+    assert "'out'" in warnings[0]
+    assert "sandbox" in warnings[0]
+
+
+def test_up_logs_sandbox_scope_warning(tmp_path):
+    root = tmp_path / "team"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_team(root, {"coder": {"cwd": str(outside), "sandbox": True}})
+    env = FakeEnvironment()
+    logs = []
+    up(
+        root,
+        dry_run=True,
+        log=logs.append,
+        create_session_fn=env.create_session,
+        window_open_fn=env.window_open,
+        open_window_fn=env.open_window,
+    )
+    assert any("does not contain the team root" in line for line in logs)

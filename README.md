@@ -51,6 +51,13 @@ agentbus new ~/myteam      # questionnaire: team name, roles, duties, directorie
 agentbus up                # create sessions, open windows, start the watchdog
 ```
 
+Pick a team root **inside the roles' shared working directory** (or make the
+working directory a parent of the team root): sandboxed roles can only write
+inside their own workspace, and archiving letters is a write. If a role works
+in `~/proj`, `agentbus new ~/proj/.agentbus` is a safe layout. `up` prints a
+warning for every sandboxed role whose workspace does not contain the team
+root.
+
 `new` only writes `~/myteam/team.json` (or pass a path: `agentbus new PATH`).
 `up` then:
 
@@ -88,7 +95,7 @@ Session ids live in `state/state.json` and are maintained by the program;
 |---|---|---|
 | add a role | `agentbus role add` (or edit team.json) | creates its session and window |
 | change a duty | `agentbus role edit coder` | regenerates `ROLES.md`; roles re-read it on every wake-up, no rebuild needed |
-| change sandbox/permissions/model | edit team.json | applies to the next window/wake-up |
+| change sandbox/permissions/model | edit team.json, then `agentbus reset <role>` | a session keeps its creation-time sandbox/daemon flags, so the session must be replaced |
 | change working directory | edit team.json | sessions are tied to their directory; use `reset` for a clean rebuild |
 | remove a role | `agentbus role remove coder` | refuses while open letters exist; `--reassign-to planner` hands them over |
 | rename a role | `agentbus role rename coder dev` | moves the inbox and session routing, history kept |

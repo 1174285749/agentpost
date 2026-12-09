@@ -106,6 +106,31 @@ def validate_workdirs(team: Team) -> List[str]:
     return problems
 
 
+def sandbox_scope_warnings(root: Path, team: Team) -> List[str]:
+    """Roles with sandboxing can read letters anywhere but can only archive
+    (write) inside their workspace. Warn when the team root is outside a
+    sandboxed role's working directory; extra writable scopes configured in
+    the workspace itself may still make it work, so this is a warning."""
+
+    warnings: List[str] = []
+    root = Path(root).expanduser().resolve()
+    for name in team.role_names():
+        cfg = team.roles[name]
+        if not cfg.sandbox:
+            continue
+        cwd = cfg.cwd_path().resolve()
+        if root == cwd or cwd in root.parents:
+            continue
+        warnings.append(
+            "role %r runs sandboxed in %s, which does not contain the team root %s; "
+            "the role may read letters but fail to archive them. Fixes: move the team root inside "
+            "the workspace, or grant the root as a writable scope in the workspace's devin config, "
+            "or set sandbox: false. Note: an existing session keeps its creation-time sandbox, "
+            "so after changing sandbox you must also run 'agentbus reset %s'" % (name, cwd, root, name)
+        )
+    return warnings
+
+
 def watchdog_pid_path(root: Path) -> Path:
     return Path(root) / "state" / WATCHDOG_PID_FILE
 
@@ -181,6 +206,8 @@ def up(
     problems = validate_workdirs(team)
     if problems:
         raise TeamError("team.json problems:\n" + "\n".join(problems))
+    for warning in sandbox_scope_warnings(root, team):
+        log("warning: " + warning)
 
     actions: List[str] = []
     mailbox = open_mailbox(root)

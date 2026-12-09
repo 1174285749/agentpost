@@ -43,10 +43,24 @@ Team lifecycle management on top of the v0 mailbox:
 ### Real team smoke
 
 A real `agentbus up --no-windows` against a two-role throwaway team in
-`/tmp/ab-smoke` was run to validate bootstrap prompting, session recording,
-launcher generation, and watchdog spawning end to end. Window opening via
-osascript was exercised only through `doctor`'s permission check, not by
-opening real windows in the smoke.
+`/tmp/ab-smoke` validated the full loop end to end: bootstrap turns created
+two real sessions (`hypnotic-rainbow`, `foil-yogurt`), sessions were recorded
+in `state/state.json`, launchers were generated, the watchdog spawned, a user
+letter was injected into the lead session, and the recipient read the roster,
+read the letter, attempted archiving, and — when blocked — honestly reported
+the blocker instead of marking the letter done, exactly per protocol.
+
+The smoke also surfaced two real behaviors, now reflected in the docs:
+
+- A sandboxed role whose workspace does not contain the team root can read
+  letters but cannot archive them. `up` now prints a warning for this layout,
+  and the README recommends placing the team root inside the shared workspace.
+- A session keeps its creation-time sandbox/daemon flags even if team.json is
+  edited later; changing `sandbox`/`permission_mode`/`process_model` for an
+  existing role requires `agentbus reset` to take effect.
+
+Window opening via osascript was exercised only through `doctor`'s permission
+check, not by opening real windows in the smoke.
 
 ## Earlier v0 verification
 
