@@ -359,7 +359,12 @@ def cmd_new(args: argparse.Namespace) -> int:
     root = explicit or resolve_root(args.root)
     if explicit and args.root and explicit != resolve_root(args.root):
         raise AgentpostError("new path and --root disagree")
-    role_ops.new_team(root, offer_start=not args.no_start)
+    preset = None
+    if args.preset:
+        from .preset import load_preset, resolve_preset
+
+        preset = load_preset(resolve_preset(args.preset))
+    role_ops.new_team(root, offer_start=not args.no_start, preset=preset)
     return 0
 
 

@@ -121,8 +121,10 @@ def new_team(
     out: OutFn = print,
     offer_start: bool = True,
     up_fn: Optional[Callable[..., object]] = None,
+    preset: Optional[object] = None,
+    send_letters_fn: Optional[Callable[..., object]] = None,
 ) -> Path:
-    """Questionnaire that writes team.json, then offers to start the team right away."""
+    """Questionnaire (or preset) that writes team.json, then offers to start the team right away."""
 
     root = Path(root).expanduser().resolve()
     config = team_config_path(root)
@@ -134,6 +136,57 @@ def new_team(
         )
     root.mkdir(parents=True, exist_ok=True)
 
+    letters: List[Dict[str, str]] = []
+    if preset is not None:
+        team_name, roles, letters = _preset_flow(preset, root, input_func, out)
+    else:
+        team_name, roles = _questionnaire_flow(root, input_func, out)
+
+    data = team_data_with_roles(root, team_name, roles)
+    save_team(root, data)
+    out("")
+    out("wrote %s" % config)
+
+    started = False
+    if offer_start and ask_yes_no(
+        "start the team now? (creates the sessions, opens windows, starts the watchdog)",
+        True,
+        input_func,
+        out,
+    ):
+        if up_fn is None:
+            from .lifecycle import up as up_fn  # late import: roles must not depend on lifecycle at module load
+        try:
+            up_fn(root)
+            started = True
+        except Exception as exc:
+            out("")
+            out("startup failed: %s" % exc)
+            out("team.json is written; fix the problem, then run: agentpost --root %s up" % root)
+
+    if letters:
+        if started:
+            if send_letters_fn is None:
+                send_letters_fn = _send_preset_letters
+            send_letters_fn(root, letters, out)
+        else:
+            out("")
+            out("the preset defines %d opening letter(s); once the team is up, send them with:" % len(letters))
+            letters_dir = root / "letters"
+            letters_dir.mkdir(parents=True, exist_ok=True)
+            for index, letter in enumerate(letters, 1):
+                body_path = letters_dir / ("opening-%d-to-%s.md" % (index, letter["to"]))
+                body_path.write_text(letter["body"], encoding="utf-8")
+                out(
+                    '  agentpost --root %s send --to %s --from %s --type %s --subject "%s" --body-file %s'
+                    % (root, letter["to"], letter["sender"], letter["type"], letter["subject"], body_path)
+                )
+    if not started:
+        out("next step: agentpost --root %s up" % root)
+    return config
+
+
+def _questionnaire_flow(root: Path, input_func: InputFn, out: OutFn):
     team_name = ask("team name", root.name, input_func, out)
     roles: Dict[str, Dict[str, object]] = {}
     out("")
@@ -155,32 +208,46 @@ def new_team(
 
     if not roles:
         raise TeamError("a team needs at least one role")
-    data = team_data_with_roles(root, team_name, roles)
-    save_team(root, data)
-    out("")
-    out("wrote %s" % config)
+    return team_name, roles
 
-    if not offer_start:
-        out("next step: agentpost --root %s up" % root)
-        return config
-    start = ask_yes_no(
-        "start the team now? (creates the sessions, opens windows, starts the watchdog)",
-        True,
-        input_func,
-        out,
-    )
-    if not start:
-        out("next step: agentpost --root %s up" % root)
-        return config
-    if up_fn is None:
-        from .lifecycle import up as up_fn  # late import: roles must not depend on lifecycle at module load
-    try:
-        up_fn(root)
-    except Exception as exc:
+
+def _preset_flow(preset, root: Path, input_func: InputFn, out: OutFn):
+    from .preset import ask_variables, build_roles, render_letters, scaffold_files
+
+    if preset.description:
+        out(preset.description)
         out("")
-        out("startup failed: %s" % exc)
-        out("team.json is written; fix the problem, then run: agentpost --root %s up" % root)
-    return config
+    variables = {"root": str(root), "lane": root.name}
+    variables.update(ask_variables(preset, input_func, out))
+    team_name = ask("team name", root.name, input_func, out)
+    written = scaffold_files(preset, root, variables, out)
+    for path in written:
+        out("scaffolded %s" % path)
+    roles = build_roles(preset, root, variables, input_func, out)
+    for name in sorted(roles):
+        out("added role %r" % name)
+    letters = render_letters(preset, root, variables)
+    return team_name, roles, letters
+
+
+def _send_preset_letters(root: Path, letters: List[Dict[str, str]], out: OutFn) -> None:
+    from .notify import queue_notification
+    from .team import open_mailbox
+
+    mailbox = open_mailbox(root)
+    for letter in letters:
+        result = mailbox.send(
+            to=letter["to"],
+            sender=letter["sender"],
+            message_type=letter["type"],
+            subject=letter["subject"],
+            body=letter["body"],
+        )
+        out("sent opening letter %s to %r: %s" % (result.message_id, letter["to"], letter["subject"]))
+        try:
+            queue_notification(mailbox, letter["to"])
+        except Exception as exc:
+            out("warning: letter written but notification could not be queued: %s" % exc)
 
 
 def _load_editable(root: Path):
