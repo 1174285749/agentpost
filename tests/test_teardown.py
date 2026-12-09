@@ -10,6 +10,8 @@ from agentpost.team import TeamError, save_team, state_path
 from agentpost.teardown import (
     archive_root,
     clear_session_state,
+    describe_plan,
+    gather_plan,
     lane_sessions,
     scan_lane_processes,
     teardown,
@@ -355,3 +357,48 @@ def test_teardown_dry_run_previews_despite_open_letters(v2_root):
     assert any("would refuse" in line for line in lines)
     assert any("would remove" in line for line in lines)
     assert v2_root.is_dir()
+
+
+def test_plan_reports_worktree_leftovers(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    wt = tmp_path / "wt-lane"
+    wt.mkdir()
+    root = tmp_path / "team"
+    root.mkdir()
+    save_team(root, {
+        "version": 2,
+        "team": "t",
+        "roles": {
+            "dev": {
+                "cwd": str(wt),
+                "worktree": {"repo": str(repo), "branch": "lane/x"},
+            },
+            "auditor": {"cwd": str(root / "auditor")},  # no spec: not a leftover
+        },
+    })
+    plan = gather_plan(root, runner=FakeRunner())
+    assert len(plan.worktrees) == 1
+    role, path, repo_path = plan.worktrees[0]
+    assert role == "dev" and path == wt and repo_path == str(repo)
+
+    lines = []
+    describe_plan(plan, lines.append)
+    assert any("worktree left in place" in line and "worktree remove" in line for line in lines)
+
+
+def test_plan_ignores_missing_or_inside_root_worktrees(tmp_path):
+    root = tmp_path / "team"
+    root.mkdir()
+    inside = root / "wt-inside"
+    inside.mkdir(parents=True)
+    save_team(root, {
+        "version": 2,
+        "team": "t",
+        "roles": {
+            "a": {"cwd": str(tmp_path / "missing-wt"), "worktree": {"repo": "/r", "branch": "b"}},
+            "b": {"cwd": str(inside), "worktree": {"repo": "/r", "branch": "b"}},  # inside root: removed with it
+        },
+    })
+    plan = gather_plan(root, runner=FakeRunner())
+    assert plan.worktrees == []

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 
 import pytest
@@ -420,3 +421,146 @@ def test_converge_write_scopes_invalid_json_warns_and_skips(tmp_path):
     assert actions == []
     assert any("not valid JSON" in line for line in logs)
     assert (devin_dir / "config.json").read_text() == "{ not json !"  # untouched
+
+
+def make_git_repo(path):
+    """A real tiny git repository with one commit and ignored dep dirs."""
+
+    import subprocess as sp
+
+    def git(*args):
+        return sp.run(
+            ["git", "-C", str(path), "-c", "user.email=t@t", "-c", "user.name=t"] + list(args),
+            capture_output=True, text=True, check=True,
+        )
+
+    path.mkdir(parents=True)
+    git("init")
+    (path / "file.txt").write_text("x")
+    (path / ".venv_audit").mkdir()
+    (path / "frontend").mkdir()
+    (path / "frontend" / "node_modules").mkdir()
+    git("add", "file.txt")
+    git("commit", "-m", "init")
+    return path
+
+
+def write_team_with_worktree(root, wt, repo, branch="lane/x", links=()):
+    write_team(root, {
+        "dev": {
+            "cwd": str(wt),
+            "sandbox": False,
+            "worktree": {"repo": str(repo), "branch": branch, "links": list(links)},
+        }
+    })
+
+
+def test_converge_worktrees_creates_worktree_and_links(tmp_path):
+    from agentpost.lifecycle import converge_worktrees
+
+    repo = make_git_repo(tmp_path / "repo")
+    root = tmp_path / "team"
+    wt = tmp_path / "wt-lane"
+    write_team_with_worktree(root, wt, repo, links=[".venv_audit", "frontend/node_modules"])
+
+    actions = converge_worktrees(load_team(root), log=lambda line: None)
+
+    assert wt.is_dir()
+    assert (wt / "file.txt").read_text() == "x"  # real checkout
+    assert (wt / ".venv_audit").is_symlink()
+    assert (wt / "frontend" / "node_modules").is_symlink()
+    assert os.readlink(str(wt / ".venv_audit")) == str(repo / ".venv_audit")
+    assert len(actions) == 1
+    import subprocess as sp
+    heads = sp.run(["git", "-C", str(repo), "branch", "--list", "lane/x"], capture_output=True, text=True)
+    assert "lane/x" in heads.stdout
+
+    # idempotent: second run creates nothing
+    assert converge_worktrees(load_team(root), log=lambda line: None) == []
+
+
+def test_converge_worktrees_dry_run_creates_nothing(tmp_path):
+    from agentpost.lifecycle import converge_worktrees
+
+    repo = make_git_repo(tmp_path / "repo")
+    root = tmp_path / "team"
+    wt = tmp_path / "wt-lane"
+    write_team_with_worktree(root, wt, repo)
+
+    actions = converge_worktrees(load_team(root), dry_run=True, log=lambda line: None)
+    assert len(actions) == 1
+    assert not wt.exists()
+
+
+def test_converge_worktrees_missing_link_source_warns_but_continues(tmp_path):
+    from agentpost.lifecycle import converge_worktrees
+
+    repo = make_git_repo(tmp_path / "repo")
+    root = tmp_path / "team"
+    wt = tmp_path / "wt-lane"
+    write_team_with_worktree(root, wt, repo, links=[".venv_audit", "does/not-exist"])
+
+    logs = []
+    converge_worktrees(load_team(root), log=logs.append)
+    assert (wt / ".venv_audit").is_symlink()
+    assert any("does not exist" in line for line in logs)
+
+
+def test_converge_worktrees_reuses_existing_branch(tmp_path):
+    import subprocess as sp
+    from agentpost.lifecycle import converge_worktrees
+
+    repo = make_git_repo(tmp_path / "repo")
+    root = tmp_path / "team"
+    wt = tmp_path / "wt-lane"
+    # branch already exists: add must not use -b (which would fail)
+    sp.run(["git", "-C", str(repo), "branch", "lane/x"], capture_output=True, check=True)
+    write_team_with_worktree(root, wt, repo)
+
+    converge_worktrees(load_team(root), log=lambda line: None)
+    assert wt.is_dir()
+
+
+def test_converge_worktrees_bad_repo_raises_team_error(tmp_path):
+    from agentpost.lifecycle import converge_worktrees
+
+    repo = tmp_path / "repo"
+    repo.mkdir()  # not a git repo
+    root = tmp_path / "team"
+    wt = tmp_path / "wt-lane"
+    write_team_with_worktree(root, wt, repo)
+
+    with pytest.raises(TeamError) as err:
+        converge_worktrees(load_team(root), log=lambda line: None)
+    assert "not a git repository" in str(err.value)
+
+
+def test_worktree_spec_validation(tmp_path):
+    root = tmp_path / "team"
+    with pytest.raises(TeamError) as err:
+        write_team(root, {"dev": {"cwd": "/tmp/x", "worktree": {"branch": "b"}}})
+    assert "repo" in str(err.value)
+    with pytest.raises(TeamError) as err:
+        write_team(root, {"dev": {"cwd": "/tmp/x", "worktree": {"repo": "/r", "branch": "b", "links": ["../escape"]}}})
+    assert "relative" in str(err.value)
+    with pytest.raises(TeamError) as err:
+        write_team(root, {"dev": {"cwd": "/tmp/x", "worktree": {"repo": "/r", "branch": "b", "typo": 1}}})
+    assert "unknown keys" in str(err.value)
+
+
+def test_up_creates_declared_worktree_before_validation(tmp_path):
+    repo = make_git_repo(tmp_path / "repo")
+    root = tmp_path / "team"
+    wt = tmp_path / "wt-lane"
+    write_team_with_worktree(root, wt, repo)
+    env = FakeEnvironment()
+    logs = []
+    up(
+        root,
+        log=logs.append,
+        create_session_fn=env.create_session,
+        window_open_fn=env.window_open,
+        open_window_fn=env.open_window,
+    )
+    assert wt.is_dir()
+    assert any("create git worktree" in line for line in logs)

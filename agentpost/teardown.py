@@ -23,7 +23,7 @@ from . import hostsetup
 from .lifecycle import stop_watchdog, watchdog_running
 from .mailbox import Mailbox, clean_scalar
 from .sessions import pid_alive
-from .team import TeamError, backup_file, is_team_root, load_state, save_state, state_path
+from .team import TeamError, backup_file, is_team_root, load_state, load_team, save_state, state_path
 
 Runner = Callable[..., subprocess.CompletedProcess]
 LogFn = Callable[[str], None]
@@ -71,6 +71,7 @@ class TeardownPlan:
         self.watchdog_pid: Optional[int] = None
         self.launchd_plist: Optional[Path] = None
         self.processes: List[ProcessRef] = []
+        self.worktrees: List[Tuple[str, Path, str]] = []  # (role, worktree path, repo)
 
     @property
     def open_count(self) -> int:
@@ -314,11 +315,32 @@ def clear_session_state(root: Path, deleted_ids: List[str]) -> None:
         config_path.write_text(json.dumps(config, indent=2, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def lane_worktrees(root: Path) -> List[Tuple[str, Path, str]]:
+    """Declared git worktrees that exist outside the root and survive teardown."""
+
+    if not is_team_root(root):
+        return []
+    try:
+        team = load_team(root)
+    except TeamError:
+        return []
+    found: List[Tuple[str, Path, str]] = []
+    for name in team.role_names():
+        cfg = team.roles[name]
+        if not cfg.worktree:
+            continue
+        wt = cfg.cwd_path()
+        if wt.exists() and wt != root and root not in wt.parents:
+            found.append((name, wt, cfg.worktree.get("repo", "")))
+    return found
+
+
 def gather_plan(root: Path, runner: Runner = default_runner) -> TeardownPlan:
     root = Path(root).expanduser().resolve()
     plan = TeardownPlan(root)
     plan.open_letters = open_letter_subjects(root)
     plan.sessions = lane_sessions(root)
+    plan.worktrees = lane_worktrees(root)
     plan.watchdog_pid = watchdog_running(root)
     plist = hostsetup.launchd_plist_path(root)
     plan.launchd_plist = plist if plist.exists() else None
@@ -349,6 +371,8 @@ def describe_plan(plan: TeardownPlan, log: LogFn) -> None:
             log("  process: pid %d (%s) %s" % (ref.pid, ref.kind, ref.command[:120]))
     else:
         log("  lane processes: none")
+    for role, wt, repo in plan.worktrees:
+        log("  worktree left in place: %s (role %s); remove it with: git -C %s worktree remove %s" % (wt, role, repo, wt))
 
 
 def teardown(

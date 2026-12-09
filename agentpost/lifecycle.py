@@ -97,6 +97,74 @@ def bootstrap_prompt(root: Path, team: Team, cfg, handoff: Optional[Path] = None
     return "\n".join(lines)
 
 
+def _git(run: Callable, repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return run(
+        ["git", "-C", str(repo)] + list(args),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def converge_worktrees(
+    team: Team,
+    dry_run: bool = False,
+    log: LogFn = print,
+    run: Callable = subprocess.run,
+) -> List[str]:
+    """Create missing git worktrees declared in team.json, with their dependency links.
+
+    Only creates what is missing: an existing working directory is owned by the
+    user and is never touched, even if it is not the worktree the spec describes.
+    """
+
+    actions: List[str] = []
+    for name in team.role_names():
+        cfg = team.roles[name]
+        spec = cfg.worktree
+        if not spec:
+            continue
+        wt = cfg.cwd_path()
+        repo = Path(spec["repo"]).expanduser()
+        if wt.exists():
+            continue
+        branch = spec["branch"]
+        base = spec.get("base") or ""
+        actions.append("create git worktree %s (branch %s, repo %s) for role %r" % (wt, branch, repo, name))
+        if dry_run:
+            continue
+        probe = _git(run, repo, "rev-parse", "--git-dir")
+        if probe.returncode != 0:
+            raise TeamError(
+                "role %r: %s is not a git repository; cannot create worktree %s\n%s"
+                % (name, repo, wt, (probe.stderr or "").strip())
+            )
+        have_branch = _git(run, repo, "show-ref", "--verify", "refs/heads/" + branch).returncode == 0
+        command = ["worktree", "add", str(wt)]
+        if not have_branch:
+            command += ["-b", branch]
+        if base:
+            command.append(base)
+        elif have_branch:
+            command.append(branch)
+        result = _git(run, repo, *command)
+        if result.returncode != 0:
+            raise TeamError(
+                "role %r: git worktree add failed for %s\n%s" % (name, wt, (result.stderr or result.stdout or "").strip())
+            )
+        for relative in spec.get("links", []):
+            source = repo / relative
+            target = wt / relative
+            if target.exists() or target.is_symlink():
+                continue
+            if not source.exists() and not source.is_symlink():
+                log("warning: role %r: link source %s does not exist; skipping" % (name, source))
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.symlink(str(source), str(target))
+    return actions
+
+
 def validate_workdirs(team: Team) -> List[str]:
     problems = []
     for name in team.role_names():
@@ -278,10 +346,13 @@ def up(
 
     root = Path(root).expanduser().resolve()
     team = load_team(root)
+    worktree_actions = converge_worktrees(team, dry_run=dry_run, log=log)
+    for message in worktree_actions:
+        log(("would " if dry_run else "") + message)
     problems = validate_workdirs(team)
     if problems:
         raise TeamError("team.json problems:\n" + "\n".join(problems))
-    actions: List[str] = []
+    actions: List[str] = list(worktree_actions)
     mailbox = open_mailbox(root)
 
     def step(message: str) -> None:

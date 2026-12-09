@@ -43,8 +43,10 @@ ROLE_KEYS = {
     "respect_workspace_trust",
     "devin_executable",
     "model",
+    "worktree",
 }
-DEFAULTS_KEYS = ROLE_KEYS - {"cwd", "duty", "duty_file"}
+WORKTREE_KEYS = {"repo", "branch", "base", "links"}
+DEFAULTS_KEYS = ROLE_KEYS - {"cwd", "duty", "duty_file", "worktree"}  # worktree specs are inherently per-role
 BOOL_KEYS = {"sandbox", "respect_workspace_trust"}
 
 
@@ -88,6 +90,42 @@ def backup_file(path: Path, backup_dir: Path) -> Optional[Path]:
     return target
 
 
+def _validate_worktree_spec(role: str, spec: object) -> Dict[str, object]:
+    """Validate a role's declarative git worktree spec; returns {} when absent.
+
+    The cwd is the worktree path; the spec only says how to create it when it
+    is missing: which repo to fork it from, on which branch, based on which
+    ref, and which relative paths to symlink back into the source repo
+    (virtualenvs, node_modules, and other heavy ignored directories).
+    """
+
+    if spec in (None, ""):
+        return {}
+    if not isinstance(spec, dict):
+        raise TeamError("role %r: 'worktree' must be an object" % role)
+    unknown = sorted(set(spec) - WORKTREE_KEYS)
+    if unknown:
+        raise TeamError("role %r: 'worktree' has unknown keys: %s" % (role, ", ".join(unknown)))
+    repo = clean_scalar(spec.get("repo", ""))
+    if not repo:
+        raise TeamError("role %r: 'worktree.repo' is required when 'worktree' is present" % role)
+    branch = clean_scalar(spec.get("branch", ""))
+    if not branch:
+        raise TeamError("role %r: 'worktree.branch' is required when 'worktree' is present" % role)
+    links = spec.get("links", [])
+    if not isinstance(links, list) or any(not isinstance(item, str) or not item for item in links):
+        raise TeamError("role %r: 'worktree.links' must be a list of relative paths" % role)
+    for item in links:
+        if os.path.isabs(item) or item.startswith("~") or ".." in Path(item).parts:
+            raise TeamError("role %r: 'worktree.links' entries must be relative paths inside the repo: %r" % (role, item))
+    return {
+        "repo": repo,
+        "branch": branch,
+        "base": clean_scalar(spec.get("base", "")),
+        "links": list(links),
+    }
+
+
 class RoleConfig:
     def __init__(self, name: str, data: Dict[str, object], defaults: Dict[str, object]):
         self.name = validate_role(name)
@@ -110,6 +148,7 @@ class RoleConfig:
         self.respect_workspace_trust = bool(merged.get("respect_workspace_trust", False))
         self.devin_executable = clean_scalar(merged.get("devin_executable", ""))
         self.model = clean_scalar(merged.get("model", ""))
+        self.worktree = _validate_worktree_spec(name, merged.get("worktree"))
         self.raw = dict(data)
 
     def cwd_path(self) -> Path:
