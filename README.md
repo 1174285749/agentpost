@@ -105,6 +105,48 @@ Session ids live in `state/state.json` and are maintained by the program;
 Safety rules: nothing deletes sessions or letters automatically; every
 config/state rewrite leaves a backup in `state/backups/`.
 
+## Finishing a team: teardown
+
+When a lane is done — the project shipped, the experiment is over — one
+command cleans up everything `up` created:
+
+```sh
+agentpost teardown --dry-run     # preview: open letters, sessions, processes, planned steps
+agentpost teardown               # the real thing
+```
+
+`teardown` gathers the facts first, then refuses to run while open letters
+remain (process or reassign them, or pass `--force` to archive them as-is).
+In execution it:
+
+1. stops the background watchdog and uninstalls the launchd watchdog;
+2. terminates lane processes — agentpost notifiers/watchers for this root
+   and devin clients attached to the lane's sessions (SIGTERM, then SIGKILL
+   for stubborn ones);
+3. deletes the lane's Devin sessions with `devin rm --force`, including
+   sessions retired by earlier `reset`s; "no session found" counts as done,
+   so rerunning teardown is safe;
+4. blanks the deleted session ids in the state files (backups in
+   `state/backups/`), so the archive and any surviving directory tell the
+   truth;
+5. packs the whole root into `<parent>/<root-name>-teardown-<timestamp>.tar.gz`;
+6. removes the root directory — but only if the archive succeeded.
+
+Flags: `--keep-sessions` skips step 3, `--keep-dir` skips step 6,
+`--no-archive` skips step 5 (the letters are then lost with the directory),
+`--archive-dir DIR` chooses where the tarball goes. Exit code is 1 when any
+step failed; the output lists exactly what did not get cleaned up.
+
+`teardown` works on both v2 (`team.json`) and legacy v0 (`agentbus.json`)
+roots. Terminal windows whose devin process was killed stay open with a dead
+shell — close them yourself; matching windows to lane sessions is too fragile
+to automate safely.
+
+If you run lanes continuously, an alternative to creating and tearing down
+directories is a fixed set of lane directories: archive the old letters out
+of a finished lane, edit the duties in `team.json`, `agentpost reset` each
+role, and send the first letter of the next round.
+
 ## team.json
 
 ```json

@@ -1,8 +1,39 @@
 # STATUS
 
-Status date: 2026-12-09 (v0.2.0)
+Status date: 2026-12-09 (v0.3.0)
 
-## What v0.2.0 adds
+## What v0.3.0 adds
+
+`agentpost teardown` — one-command lane cleanup, the inverse of `up`:
+
+- Preflight report (open letters, current+retired sessions, both watchdog
+  flavors, live lane processes) and refusal while open letters remain unless
+  `--force`; `--dry-run` previews the full plan regardless.
+- Stops the background watchdog, uninstalls the launchd watchdog, terminates
+  lane processes (agentpost notifiers/watchers for the root, devin clients
+  attached to lane sessions; SIGTERM then SIGKILL for stubborn ones).
+- Deletes lane sessions with `devin rm --force`, including sessions retired
+  by `reset`; "no session found" is idempotent success. Successfully deleted
+  ids are blanked in state files (backups in `state/backups/`); ids whose
+  deletion failed stay visible.
+- Packs the root into `<parent>/<name>-teardown-<timestamp>.tar.gz` and only
+  then removes the directory; archive failure keeps the directory in place.
+  `--keep-sessions`, `--keep-dir`, `--no-archive`, `--archive-dir` adjust the
+  shape; exit 1 lists exactly what failed.
+- Works on v2 (`team.json`) and legacy v0 (`agentbus.json`) roots.
+
+## Verification performed for v0.3.0
+
+- `python3.11 -m pytest`: **106 passed** (23 new teardown tests).
+- Python 3.9.6 bytecode compilation of `agentpost/` and `tests/`: passed.
+- CLI smoke in `/tmp/td-smoke`: dry-run preview, refusal with open letters
+  (exit 2), real run after archiving the letter — session deletion hit the
+  idempotent "no session found" path, tarball contained the full root
+  including the state backup, directory removed.
+
+## Earlier verification
+
+The v0.2.0 feature set (team lifecycle):
 
 Team lifecycle management on top of the v0 mailbox:
 
