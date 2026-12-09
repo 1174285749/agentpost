@@ -1,0 +1,174 @@
+import json
+
+import pytest
+
+from agentbus.roles import add_role, edit_role, new_team, remove_role, rename_role
+from agentbus.team import TeamError, load_state, load_team, open_mailbox, save_team, session_id_for
+from agentbus.lifecycle import say
+from agentbus.team import record_session
+
+
+def feed(answers):
+    """An input() replacement that pops scripted answers."""
+
+    remaining = list(answers)
+
+    def input_func(prompt):
+        if not remaining:
+            raise EOFError("no more scripted answers")
+        return remaining.pop(0)
+
+    return input_func
+
+
+def collect_output():
+    lines = []
+    return lines, lines.append
+
+
+def write_team(root, roles):
+    save_team(root, {"version": 2, "team": "t", "roles": roles})
+
+
+def test_new_team_questionnaire_writes_config(tmp_path):
+    root = tmp_path / "myteam"
+    work = tmp_path / "proj"
+    work.mkdir()
+    lines, out = collect_output()
+    answers = feed(
+        [
+            "myteam",  # team name
+            "planner",  # role 1 name
+            str(work),  # cwd
+            "break down work",  # duty
+            "y",  # sandbox
+            "y",  # add another role?
+            "coder",
+            str(work),
+            "@duties/coder.md",
+            "n",  # no sandbox
+            "n",  # no more roles
+        ]
+    )
+
+    config = new_team(root, input_func=answers, out=out)
+
+    data = json.loads(config.read_text())
+    assert data["team"] == "myteam"
+    assert sorted(data["roles"]) == ["coder", "planner"]
+    assert data["roles"]["planner"]["duty"] == "break down work"
+    assert data["roles"]["planner"]["sandbox"] is True
+    assert data["roles"]["coder"]["duty_file"] == "duties/coder.md"
+    assert data["roles"]["coder"]["sandbox"] is False
+    assert any("up" in line for line in lines)
+
+
+def test_new_team_refuses_existing_configs(tmp_path):
+    root = tmp_path / "team"
+    write_team(root, {"a": {"cwd": "/tmp"}})
+    with pytest.raises(TeamError):
+        new_team(root, input_func=feed([]), out=lambda line: None)
+
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "agentbus.json").write_text(json.dumps({"version": 1, "roles": {"x": {}}}))
+    with pytest.raises(TeamError) as err:
+        new_team(legacy, input_func=feed([]), out=lambda line: None)
+    assert "migrate" in str(err.value)
+
+
+def test_new_team_requires_at_least_one_role(tmp_path):
+    with pytest.raises(TeamError):
+        new_team(tmp_path / "team", input_func=feed(["name", ""]), out=lambda line: None)
+
+
+def test_add_and_edit_role(tmp_path):
+    root = tmp_path / "team"
+    write_team(root, {"planner": {"cwd": "/tmp", "duty": "old duty"}})
+    lines, out = collect_output()
+
+    add_role(root, input_func=feed(["coder", "/tmp", "implement", "y"]), out=out)
+    team = load_team(root)
+    assert "coder" in team.roles
+
+    with pytest.raises(TeamError):
+        add_role(root, input_func=feed(["coder", "/tmp", "x", "y"]), out=out)
+
+    # edit: blank answers keep existing values
+    edit_role(root, "planner", input_func=feed(["", "sharper duty", ""]), out=out)
+    assert load_team(root).role("planner").duty == "sharper duty"
+    assert load_team(root).role("planner").cwd == "/tmp"
+
+
+def test_edit_preserves_duty_file(tmp_path):
+    root = tmp_path / "team"
+    write_team(root, {"coder": {"cwd": "/tmp", "duty_file": "duties/coder.md"}})
+    lines, out = collect_output()
+    # pressing enter on the duty question keeps the @file reference
+    edit_role(root, "coder", input_func=feed(["", "", ""]), out=out)
+    assert load_team(root).role("coder").duty_file == "duties/coder.md"
+
+
+def test_remove_role_guards_open_letters_and_reassigns(tmp_path):
+    root = tmp_path / "team"
+    work = tmp_path / "work"
+    work.mkdir()
+    write_team(root, {"coder": {"cwd": str(work)}, "planner": {"cwd": str(work)}})
+    record_session(root, "coder", "sess-1")
+    mailbox = open_mailbox(root)
+    mailbox.ensure_layout()
+    say(root, "coder", "unfinished business", notify=False)
+
+    with pytest.raises(TeamError) as err:
+        remove_role(root, "coder", out=lambda line: None)
+    assert "open letter" in str(err.value)
+
+    lines, out = collect_output()
+    remove_role(root, "coder", reassign_to="planner", out=out)
+
+    team = load_team(root)
+    assert "coder" not in team.roles
+    moved = mailbox.open_letters("planner")
+    assert len(moved) == 1
+    assert moved[0].to == "planner"
+    assert moved[0].subject == "unfinished business"
+    assert session_id_for(root, "coder") == ""
+    state = load_state(root)
+    assert state["retired_sessions"]["coder"]["session_id"] == "sess-1"
+
+
+def test_remove_role_without_open_letters(tmp_path):
+    root = tmp_path / "team"
+    write_team(root, {"coder": {"cwd": "/tmp"}, "planner": {"cwd": "/tmp"}})
+    remove_role(root, "coder", out=lambda line: None)
+    assert "coder" not in load_team(root).roles
+
+
+def test_rename_role_moves_inbox_and_keeps_session(tmp_path):
+    root = tmp_path / "team"
+    work = tmp_path / "work"
+    work.mkdir()
+    write_team(root, {"coder": {"cwd": str(work)}})
+    record_session(root, "coder", "sess-1")
+    mailbox = open_mailbox(root)
+    mailbox.ensure_layout()
+    say(root, "coder", "follow me", notify=False)
+
+    rename_role(root, "coder", "dev", out=lambda line: None)
+
+    team = load_team(root)
+    assert "dev" in team.roles and "coder" not in team.roles
+    assert session_id_for(root, "dev") == "sess-1"
+    letters = mailbox.open_letters("dev")
+    assert len(letters) == 1
+    assert letters[0].to == "dev"
+    assert not (root / "mailbox" / "to-coder").exists()
+
+
+def test_rename_role_refuses_collisions(tmp_path):
+    root = tmp_path / "team"
+    write_team(root, {"coder": {"cwd": "/tmp"}, "dev": {"cwd": "/tmp"}})
+    with pytest.raises(TeamError):
+        rename_role(root, "coder", "dev", out=lambda line: None)
+    with pytest.raises(TeamError):
+        rename_role(root, "ghost", "dev2", out=lambda line: None)
