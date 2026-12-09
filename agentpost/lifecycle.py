@@ -7,6 +7,7 @@ regenerating generated files.
 """
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -17,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from .mailbox import clean_scalar, validate_role
+from .mailbox import atomic_write_text, clean_scalar, validate_role
 from .notify import child_environment, queue_notification
 from .sessions import (
     create_session,
@@ -29,6 +30,7 @@ from .sessions import (
 from .team import (
     Team,
     TeamError,
+    backup_file,
     open_mailbox,
     record_session,
     session_id_for,
@@ -106,14 +108,46 @@ def validate_workdirs(team: Team) -> List[str]:
     return problems
 
 
-def sandbox_scope_warnings(root: Path, team: Team) -> List[str]:
-    """Roles with sandboxing can read letters anywhere but can only archive
-    (write) inside their workspace. Warn when the team root is outside a
-    sandboxed role's working directory; extra writable scopes configured in
-    the workspace itself may still make it work, so this is a warning."""
+def home_collapsed(path: Path) -> str:
+    try:
+        return "~/" + str(path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
 
-    warnings: List[str] = []
+
+def write_scope_entry(root: Path) -> str:
+    return "Write(%s/**)" % home_collapsed(root)
+
+
+def _entry_matches(entry: str, root: Path) -> bool:
+    """Does an existing Write(...) allow entry already cover the team root?"""
+
+    if not entry.startswith("Write(") or not entry.endswith(")"):
+        return False
+    pattern = entry[len("Write(") : -1].strip()
+    for suffix in ("/**", "/*", "/"):
+        if pattern.endswith(suffix):
+            pattern = pattern[: -len(suffix)]
+            break
+    try:
+        covered = Path(pattern).expanduser()
+    except (OSError, RuntimeError):
+        return False
+    return covered == root or covered in root.parents
+
+
+def converge_write_scopes(root: Path, team: Team, dry_run: bool = False, log: LogFn = print) -> List[str]:
+    """Ensure every sandboxed role can write inside the team root.
+
+    A devin sandbox derives writable paths from the workspace plus granted
+    Write(...) scopes, so a role whose working directory does not contain the
+    team root cannot archive letters unless its workspace config grants the
+    root. Allow entries only ever widen access, so merging is safe: missing
+    entries are appended, everything already in the file is left untouched.
+    """
+
     root = Path(root).expanduser().resolve()
+    actions: List[str] = []
     for name in team.role_names():
         cfg = team.roles[name]
         if not cfg.sandbox:
@@ -121,14 +155,55 @@ def sandbox_scope_warnings(root: Path, team: Team) -> List[str]:
         cwd = cfg.cwd_path().resolve()
         if root == cwd or cwd in root.parents:
             continue
-        warnings.append(
-            "role %r runs sandboxed in %s, which does not contain the team root %s; "
-            "the role may read letters but fail to archive them. Fixes: move the team root inside "
-            "the workspace, or grant the root as a writable scope in the workspace's devin config, "
-            "or set sandbox: false. Note: an existing session keeps its creation-time sandbox, "
-            "so after changing sandbox you must also run 'agentpost reset %s'" % (name, cwd, root, name)
-        )
-    return warnings
+        if not cwd.is_dir():
+            continue  # validate_workdirs already reports the missing directory
+        wanted = write_scope_entry(root)
+        config_path = cwd / ".devin" / "config.json"
+        data: Dict[str, object] = {}
+        existing = False
+        if config_path.exists():
+            try:
+                parsed = json.loads(config_path.read_text(encoding="utf-8"))
+                if not isinstance(parsed, dict):
+                    raise ValueError("config must be a JSON object")
+                data = parsed
+                existing = True
+            except (ValueError, json.JSONDecodeError) as exc:
+                log(
+                    "warning: role %r needs %s in %s to archive letters, but that file is not valid JSON (%s); "
+                    "add the entry by hand" % (name, wanted, config_path, exc)
+                )
+                continue
+        permissions = data.setdefault("permissions", {})
+        if not isinstance(permissions, dict):
+            log(
+                "warning: role %r needs %s in %s, but its 'permissions' is not an object; add the entry by hand"
+                % (name, wanted, config_path)
+            )
+            continue
+        allow = permissions.setdefault("allow", [])
+        if not isinstance(allow, list):
+            log(
+                "warning: role %r needs %s in %s, but its 'permissions.allow' is not a list; add the entry by hand"
+                % (name, wanted, config_path)
+            )
+            continue
+        if any(isinstance(item, str) and _entry_matches(item, root) for item in allow):
+            continue  # already covered, possibly by the user's own broader entry
+        actions.append("grant write scope for %s in %s (role %r)" % (root, config_path, name))
+        if dry_run:
+            continue
+        allow.append(wanted)
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        if existing:
+            backup_file(config_path, config_path.parent / "backups")
+        atomic_write_text(config_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        if session_id_for(root, name):
+            log(
+                "note: role %r already has a session, which keeps its creation-time sandbox; "
+                "run 'agentpost reset %s' for the new scope to take effect" % (name, name)
+            )
+    return actions
 
 
 def watchdog_pid_path(root: Path) -> Path:
@@ -206,15 +281,15 @@ def up(
     problems = validate_workdirs(team)
     if problems:
         raise TeamError("team.json problems:\n" + "\n".join(problems))
-    for warning in sandbox_scope_warnings(root, team):
-        log("warning: " + warning)
-
     actions: List[str] = []
     mailbox = open_mailbox(root)
 
     def step(message: str) -> None:
         actions.append(message)
         log(("would " if dry_run else "") + message)
+
+    for message in converge_write_scopes(root, team, dry_run=dry_run, log=log):
+        step(message)
 
     if dry_run:
         step("ensure mailbox layout in %s" % root)

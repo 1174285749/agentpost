@@ -119,9 +119,10 @@ def new_team(
     root: Path,
     input_func: InputFn = input,
     out: OutFn = print,
-    yes: bool = False,
+    offer_start: bool = True,
+    up_fn: Optional[Callable[..., object]] = None,
 ) -> Path:
-    """Questionnaire that writes team.json. Does not start anything."""
+    """Questionnaire that writes team.json, then offers to start the team right away."""
 
     root = Path(root).expanduser().resolve()
     config = team_config_path(root)
@@ -158,7 +159,27 @@ def new_team(
     save_team(root, data)
     out("")
     out("wrote %s" % config)
-    out("next step: agentpost --root %s up" % root)
+
+    if not offer_start:
+        out("next step: agentpost --root %s up" % root)
+        return config
+    start = ask_yes_no(
+        "start the team now? (creates the sessions, opens windows, starts the watchdog)",
+        True,
+        input_func,
+        out,
+    )
+    if not start:
+        out("next step: agentpost --root %s up" % root)
+        return config
+    if up_fn is None:
+        from .lifecycle import up as up_fn  # late import: roles must not depend on lifecycle at module load
+    try:
+        up_fn(root)
+    except Exception as exc:
+        out("")
+        out("startup failed: %s" % exc)
+        out("team.json is written; fix the problem, then run: agentpost --root %s up" % root)
     return config
 
 

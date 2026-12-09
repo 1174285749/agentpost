@@ -301,8 +301,8 @@ def test_reset_role_writes_handoff_and_replaces_session(workspace):
     assert "taking over this role" in env.created["coder"][1]
 
 
-def test_sandbox_scope_warning_and_clear(tmp_path):
-    from agentpost.lifecycle import sandbox_scope_warnings
+def test_converge_write_scopes_targets_only_uncovered_sandboxed_roles(tmp_path):
+    from agentpost.lifecycle import converge_write_scopes
 
     root = tmp_path / "team"
     outside = tmp_path / "outside"
@@ -315,25 +315,108 @@ def test_sandbox_scope_warning_and_clear(tmp_path):
         "in": {"cwd": str(tmp_path), "sandbox": True},
         "free": {"cwd": str(outside), "sandbox": False},
     })
-    warnings = sandbox_scope_warnings(root, load_team(root))
-    assert len(warnings) == 1
-    assert "'out'" in warnings[0]
-    assert "sandbox" in warnings[0]
+    actions = converge_write_scopes(root, load_team(root), log=lambda line: None)
+    assert len(actions) == 1
+    assert "'out'" in actions[0]
+    config = json.loads((outside / ".devin" / "config.json").read_text())
+    assert config["permissions"]["allow"] == ["Write(%s/**)" % str(root.resolve())]
+    # the role inside the root and the unsandboxed role got nothing
+    assert not (tmp_path / ".devin" / "config.json").exists()
 
 
-def test_up_logs_sandbox_scope_warning(tmp_path):
+def test_up_converges_write_scope_in_dry_run_and_real(tmp_path):
     root = tmp_path / "team"
     outside = tmp_path / "outside"
     outside.mkdir()
     write_team(root, {"coder": {"cwd": str(outside), "sandbox": True}})
     env = FakeEnvironment()
-    logs = []
-    up(
-        root,
-        dry_run=True,
-        log=logs.append,
+    kwargs = dict(
         create_session_fn=env.create_session,
         window_open_fn=env.window_open,
         open_window_fn=env.open_window,
     )
-    assert any("does not contain the team root" in line for line in logs)
+    logs = []
+    up(root, dry_run=True, log=logs.append, **kwargs)
+    assert any("would grant write scope" in line for line in logs)
+    assert not (outside / ".devin" / "config.json").exists()  # dry-run writes nothing
+
+    logs = []
+    up(root, dry_run=False, log=logs.append, **kwargs)
+    assert any("grant write scope" in line for line in logs)
+    config = json.loads((outside / ".devin" / "config.json").read_text())
+    assert any(entry.startswith("Write(") for entry in config["permissions"]["allow"])
+
+    # second run is a no-op: no duplicate entries, no new action
+    logs = []
+    up(root, dry_run=False, log=logs.append, **kwargs)
+    assert not any("grant write scope" in line for line in logs)
+    config2 = json.loads((outside / ".devin" / "config.json").read_text())
+    assert config2["permissions"]["allow"] == config["permissions"]["allow"]
+
+
+def test_converge_write_scopes_preserves_user_entries(tmp_path):
+    from agentpost.lifecycle import converge_write_scopes
+
+    root = tmp_path / "team"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_team(root, {"coder": {"cwd": str(outside), "sandbox": True}})
+
+    devin_dir = outside / ".devin"
+    devin_dir.mkdir()
+    original = {
+        "permissions": {
+            "deny": ["Read(~/secret/**)", "Write(~/secret/**)"],
+            "allow": ["mcp__playwright-ext__*"],
+        },
+        "other_key": {"nested": True},
+    }
+    (devin_dir / "config.json").write_text(json.dumps(original, indent=2))
+
+    converge_write_scopes(root, load_team(root), log=lambda line: None)
+
+    merged = json.loads((devin_dir / "config.json").read_text())
+    assert merged["permissions"]["deny"] == original["permissions"]["deny"]  # anti-cheat rules survive
+    assert "mcp__playwright-ext__*" in merged["permissions"]["allow"]  # user entries survive
+    assert any(entry.startswith("Write(") for entry in merged["permissions"]["allow"])
+    assert merged["other_key"] == {"nested": True}  # unrelated keys survive
+    backups = list((devin_dir / "backups").glob("config.json.*.bak"))
+    assert len(backups) == 1  # original was backed up before the merge
+
+
+def test_converge_write_scopes_respects_user_equivalent_entry(tmp_path):
+    from agentpost.lifecycle import converge_write_scopes
+
+    root = tmp_path / "team"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_team(root, {"coder": {"cwd": str(outside), "sandbox": True}})
+
+    devin_dir = outside / ".devin"
+    devin_dir.mkdir()
+    # user already granted the whole tmp tree, one level up from the root
+    (devin_dir / "config.json").write_text(json.dumps({"permissions": {"allow": ["Write(%s/**)" % str(tmp_path.resolve())]}}))
+
+    actions = converge_write_scopes(root, load_team(root), log=lambda line: None)
+    assert actions == []  # nothing added: the broader user entry already covers the root
+    merged = json.loads((devin_dir / "config.json").read_text())
+    assert len(merged["permissions"]["allow"]) == 1
+
+
+def test_converge_write_scopes_invalid_json_warns_and_skips(tmp_path):
+    from agentpost.lifecycle import converge_write_scopes
+
+    root = tmp_path / "team"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_team(root, {"coder": {"cwd": str(outside), "sandbox": True}})
+
+    devin_dir = outside / ".devin"
+    devin_dir.mkdir()
+    (devin_dir / "config.json").write_text("{ not json !")
+
+    logs = []
+    actions = converge_write_scopes(root, load_team(root), log=logs.append)
+    assert actions == []
+    assert any("not valid JSON" in line for line in logs)
+    assert (devin_dir / "config.json").read_text() == "{ not json !"  # untouched

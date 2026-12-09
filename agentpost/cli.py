@@ -114,6 +114,8 @@ def build_parser() -> argparse.ArgumentParser:
     new = subparsers.add_parser("new", help="create a team interactively (questionnaire)")
     add_root_argument(new, suppress_default=True)
     new.add_argument("path", nargs="?", help="team directory to create (default: resolved root)")
+    new.add_argument("--preset", help="team preset: a preset directory path, or a name in ~/.config/agentpost/presets/")
+    new.add_argument("--no-start", action="store_true", help="write team.json only; do not offer to start the team")
     new.set_defaults(func=cmd_new)
 
     migrate = subparsers.add_parser("migrate", help="convert a legacy agentbus.json root to team.json")
@@ -357,7 +359,7 @@ def cmd_new(args: argparse.Namespace) -> int:
     root = explicit or resolve_root(args.root)
     if explicit and args.root and explicit != resolve_root(args.root):
         raise AgentpostError("new path and --root disagree")
-    role_ops.new_team(root)
+    role_ops.new_team(root, offer_start=not args.no_start)
     return 0
 
 

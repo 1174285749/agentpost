@@ -48,6 +48,7 @@ def test_new_team_questionnaire_writes_config(tmp_path):
             "@duties/coder.md",
             "n",  # no sandbox
             "n",  # no more roles
+            "n",  # do not start the team now
         ]
     )
 
@@ -172,3 +173,45 @@ def test_rename_role_refuses_collisions(tmp_path):
         rename_role(root, "coder", "dev", out=lambda line: None)
     with pytest.raises(TeamError):
         rename_role(root, "ghost", "dev2", out=lambda line: None)
+
+
+def test_new_team_start_now_runs_up(tmp_path):
+    root = tmp_path / "team"
+    work = tmp_path / "proj"
+    work.mkdir()
+    calls = []
+
+    def fake_up(r, **kwargs):
+        calls.append(r)
+
+    answers = feed(["team", "solo", str(work), "do things", "y", "n", "y"])
+    config = new_team(root, input_func=answers, out=lambda line: None, up_fn=fake_up)
+    assert calls == [root]
+    assert config.exists()
+
+
+def test_new_team_decline_start_skips_up(tmp_path):
+    root = tmp_path / "team"
+    work = tmp_path / "proj"
+    work.mkdir()
+    calls = []
+    answers = feed(["team", "solo", str(work), "do things", "y", "n", "n"])
+    lines, out = collect_output()
+    new_team(root, input_func=answers, out=out, up_fn=lambda r, **kw: calls.append(r))
+    assert calls == []
+    assert any("up" in line for line in lines)
+
+
+def test_new_team_up_failure_keeps_config(tmp_path):
+    root = tmp_path / "team"
+    work = tmp_path / "proj"
+    work.mkdir()
+
+    def broken_up(r, **kwargs):
+        raise RuntimeError("no devin here")
+
+    answers = feed(["team", "solo", str(work), "do things", "y", "n", "y"])
+    lines, out = collect_output()
+    config = new_team(root, input_func=answers, out=out, up_fn=broken_up)
+    assert config.exists()  # team.json survives a failed first start
+    assert any("startup failed" in line for line in lines)
