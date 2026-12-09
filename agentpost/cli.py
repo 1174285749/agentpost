@@ -183,6 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     teardown.set_defaults(func=cmd_teardown)
 
     doctor = subparsers.add_parser("doctor", help="check host prerequisites and print fixes")
+    doctor.add_argument("--fix", action="store_true", help="apply safe automatic repairs (currently: PATH shim)")
     doctor.set_defaults(func=cmd_doctor)
 
     watchdog = subparsers.add_parser("watchdog", help="install or remove the launchd watchdog")
@@ -451,7 +452,7 @@ def cmd_teardown(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
-    return hostsetup.run_doctor()
+    return hostsetup.run_doctor(fix=args.fix)
 
 
 def cmd_watchdog(args: argparse.Namespace) -> int:

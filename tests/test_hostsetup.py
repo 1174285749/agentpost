@@ -1,3 +1,4 @@
+import os
 import plistlib
 from pathlib import Path
 import subprocess
@@ -43,7 +44,7 @@ class FakeRunner:
 
 def test_doctor_passes_with_working_devin():
     lines = []
-    rc = run_doctor(out=lines.append, runner=FakeRunner(), devin_executable="devin")
+    rc = run_doctor(out=lines.append, runner=FakeRunner(), devin_executable="devin", which=lambda name: "/usr/bin/" + name)
     text = "\n".join(lines)
     assert rc == 0
     assert "devin CLI found" in text
@@ -52,7 +53,7 @@ def test_doctor_passes_with_working_devin():
 
 def test_doctor_reports_devin_failures_with_fixes():
     lines = []
-    rc = run_doctor(out=lines.append, runner=FakeRunner(devin_rc=1), devin_executable="devin")
+    rc = run_doctor(out=lines.append, runner=FakeRunner(devin_rc=1), devin_executable="devin", which=lambda name: "/usr/bin/" + name)
     assert rc == 1
     assert any("devin CLI list failed" in line for line in lines)
     assert any("fix:" in line for line in lines)
@@ -61,7 +62,7 @@ def test_doctor_reports_devin_failures_with_fixes():
 def test_doctor_reports_terminal_permission():
     lines = []
     if sys.platform == "darwin":
-        rc = run_doctor(out=lines.append, runner=FakeRunner(osascript_rc=1), devin_executable="devin")
+        rc = run_doctor(out=lines.append, runner=FakeRunner(osascript_rc=1), devin_executable="devin", which=lambda name: "/usr/bin/" + name)
         assert rc == 1
         assert any("Automation" in line for line in lines)
 
@@ -112,3 +113,96 @@ def test_install_and_uninstall_watchdog(tmp_path, monkeypatch):
     assert removed is True
     assert not plist_path.exists()
     assert uninstall_watchdog(root, runner=runner, out=lines.append) is False
+
+
+from agentpost.hostsetup import install_path_shim, pick_shim_dir, shim_text
+
+
+def test_shim_text_uses_running_python():
+    text = shim_text("/opt/python3.11/bin/python3.11")
+    assert text.startswith("#!/bin/sh")
+    assert "exec /opt/python3.11/bin/python3.11 -m agentpost" in text
+    assert '"$@"' in text
+
+
+def test_shim_text_quotes_spaces():
+    text = shim_text("/opt/my python/python3")
+    assert "'/opt/my python/python3'" in text
+
+
+def test_pick_shim_dir_prefers_local_bin(tmp_path):
+    home = tmp_path / "home"
+    local_bin = home / ".local" / "bin"  # does not exist yet; creation is fine
+    other = tmp_path / "other"
+    other.mkdir()
+    path_value = os.pathsep.join([str(other), str(local_bin)])
+    assert pick_shim_dir(path_value, home) == local_bin
+
+
+def test_pick_shim_dir_falls_back_to_home_writable(tmp_path):
+    home = tmp_path / "home"
+    user_bin = home / "bin"
+    user_bin.mkdir(parents=True)
+    sys_bin = tmp_path / "sysbin"
+    sys_bin.mkdir()
+    path_value = os.pathsep.join([str(sys_bin), str(user_bin)])
+    # both may be writable in a test tmp; the home one must win
+    assert pick_shim_dir(path_value, home) == user_bin
+
+
+def test_pick_shim_dir_none_when_nothing_writable(tmp_path):
+    home = tmp_path / "home"
+    missing = tmp_path / "missing"
+    path_value = str(missing)
+    assert pick_shim_dir(path_value, home) is None
+
+
+def test_install_path_shim_writes_executable(tmp_path):
+    home = tmp_path / "home"
+    local_bin = home / ".local" / "bin"
+    lines = []
+    shim = install_path_shim(
+        path_value=str(local_bin),
+        home=home,
+        python_executable="/usr/bin/python3",
+        out=lines.append,
+    )
+    assert shim == local_bin / "agentpost"
+    assert shim.exists()
+    assert os.access(str(shim), os.X_OK)
+    assert "exec /usr/bin/python3 -m agentpost" in shim.read_text()
+    assert any("installed shim" in line for line in lines)
+
+
+def test_install_path_shim_no_candidate_prints_manual_steps(tmp_path):
+    lines = []
+    shim = install_path_shim(
+        path_value=str(tmp_path / "missing"),
+        home=tmp_path / "home",
+        python_executable="/usr/bin/python3",
+        out=lines.append,
+    )
+    assert shim is None
+    assert any("mkdir -p" in line for line in lines)
+
+
+def test_doctor_reports_path_problem_and_fix(tmp_path, monkeypatch):
+    lines = []
+    which = lambda name: "/usr/bin/%s" % name if name in ("devin", "osascript") else None
+    applied = []
+
+    def fake_shim(out=print):
+        applied.append(True)
+        return tmp_path / "agentpost"
+
+    monkeypatch.setattr("agentpost.hostsetup.install_path_shim", fake_shim)
+    rc = run_doctor(out=lines.append, runner=FakeRunner(), devin_executable="devin", fix=True, which=which)
+    assert applied, "fix=True should attempt the shim repair"
+    assert any("not on PATH" in line for line in lines)
+
+
+def test_doctor_path_ok_when_agentpost_resolves(tmp_path):
+    lines = []
+    which = lambda name: "/usr/bin/%s" % name
+    rc = run_doctor(out=lines.append, runner=FakeRunner(), devin_executable="devin", which=which)
+    assert any("agentpost command found on PATH" in line for line in lines)

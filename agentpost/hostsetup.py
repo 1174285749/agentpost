@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -29,7 +30,82 @@ class Check:
         self.fix = fix
 
 
-def doctor_checks(runner: Runner = default_runner, devin_executable: Optional[str] = None) -> List[Check]:
+def shim_text(python_executable: str) -> str:
+    return "#!/bin/sh\nexec %s -m agentpost \"$@\"\n" % shlex.quote(python_executable)
+
+
+def pick_shim_dir(path_value: str, home: Path) -> Optional[Path]:
+    """Pick a directory already on PATH to hold the agentpost shim.
+
+    Preference order: ~/.local/bin when it is on PATH (created if missing),
+    then writable directories inside the user's home, then any writable
+    directory on PATH. Returns None when nothing qualifies.
+    """
+
+    home = Path(home)
+    entries: List[Path] = []
+    for raw in path_value.split(os.pathsep):
+        if raw.strip():
+            entries.append(Path(raw).expanduser())
+    preferred = home / ".local" / "bin"
+    if preferred in entries:
+        return preferred
+    home_owned: List[Path] = []
+    writable_other: List[Path] = []
+    for entry in entries:
+        try:
+            if not entry.is_dir():
+                continue
+        except OSError:
+            continue
+        if not os.access(str(entry), os.W_OK):
+            continue
+        if entry == home or home in entry.parents:
+            home_owned.append(entry)
+        else:
+            writable_other.append(entry)
+    if home_owned:
+        return home_owned[0]
+    if writable_other:
+        return writable_other[0]
+    return None
+
+
+def install_path_shim(
+    path_value: Optional[str] = None,
+    home: Optional[Path] = None,
+    python_executable: Optional[str] = None,
+    out: Callable[[str], None] = print,
+) -> Optional[Path]:
+    """Write an `agentpost` shim into a directory that is already on PATH.
+
+    Wheels cannot run post-install logic, so `pip install --user` can leave
+    the entry point in a bin directory PATH does not cover. The shim uses the
+    interpreter agentpost is currently running under, which is guaranteed to
+    have the package importable.
+    """
+
+    home = home or Path.home()
+    path_value = os.environ.get("PATH", "") if path_value is None else path_value
+    python_executable = python_executable or sys.executable
+    target_dir = pick_shim_dir(path_value, home)
+    if target_dir is None:
+        out("no writable directory found on PATH; add one manually, e.g.:")
+        out("  mkdir -p ~/.local/bin && echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/.zshrc")
+        return None
+    target_dir.mkdir(parents=True, exist_ok=True)
+    shim = target_dir / "agentpost"
+    shim.write_text(shim_text(python_executable), encoding="utf-8")
+    os.chmod(str(shim), 0o755)
+    out("installed shim %s (%s -m agentpost)" % (shim, python_executable))
+    return shim
+
+
+def doctor_checks(
+    runner: Runner = default_runner,
+    devin_executable: Optional[str] = None,
+    which: Callable[[str], Optional[str]] = shutil.which,
+) -> List[Check]:
     checks: List[Check] = []
 
     version = sys.version_info
@@ -41,7 +117,18 @@ def doctor_checks(runner: Runner = default_runner, devin_executable: Optional[st
         )
     )
 
-    executable = devin_executable or shutil.which("devin")
+    if which("agentpost"):
+        checks.append(Check(True, "agentpost command found on PATH"))
+    else:
+        checks.append(
+            Check(
+                False,
+                "'agentpost' is not on PATH; only 'python3 -m agentpost' works",
+                "run '%s -m agentpost doctor --fix' to install a shim into a PATH directory" % sys.executable,
+            )
+        )
+
+    executable = devin_executable or which("devin")
     if not executable:
         checks.append(Check(False, "devin CLI not found on PATH", "install the Devin CLI and make sure 'devin' is on PATH"))
         return checks
@@ -87,16 +174,29 @@ def run_doctor(
     out: Callable[[str], None] = print,
     runner: Runner = default_runner,
     devin_executable: Optional[str] = None,
+    fix: bool = False,
+    which: Callable[[str], Optional[str]] = shutil.which,
 ) -> int:
-    checks = doctor_checks(runner=runner, devin_executable=devin_executable)
+    checks = doctor_checks(runner=runner, devin_executable=devin_executable, which=which)
     failures = 0
+    path_check_failed = False
     for check in checks:
         mark = "ok  " if check.ok else "FAIL"
         out("[%s] %s" % (mark, check.label))
         if not check.ok:
             failures += 1
+            if "not on PATH" in check.label:
+                path_check_failed = True
             if check.fix:
                 out("       fix: %s" % check.fix)
+    if fix and path_check_failed:
+        out("")
+        shim = install_path_shim(out=out)
+        if shim is not None:
+            out("PATH repair applied; open a new shell or hash -r, then 'agentpost doctor' should pass")
+            failures -= 1
+        else:
+            out("PATH repair could not be applied automatically; see the instructions above")
     if failures:
         out("")
         out("%d check(s) failed" % failures)

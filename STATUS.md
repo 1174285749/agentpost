@@ -4,7 +4,10 @@ Status date: 2026-12-09 (v0.3.0)
 
 ## What v0.3.0 adds
 
-`agentpost teardown` — one-command lane cleanup, the inverse of `up`:
+`agentpost teardown` — one-command lane cleanup, the inverse of `up`. Also in
+0.3.0: `doctor` now checks that the `agentpost` command resolves on PATH, and
+`doctor --fix` repairs it by writing a shim into a directory already on PATH
+(preferring `~/.local/bin`), so `pip install` users never edit shell profiles.
 
 - Preflight report (open letters, current+retired sessions, both watchdog
   flavors, live lane processes) and refusal while open letters remain unless
@@ -24,12 +27,15 @@ Status date: 2026-12-09 (v0.3.0)
 
 ## Verification performed for v0.3.0
 
-- `python3.11 -m pytest`: **106 passed** (23 new teardown tests).
+- `python3.11 -m pytest`: **115 passed** (23 teardown + 9 shim/PATH tests).
 - Python 3.9.6 bytecode compilation of `agentpost/` and `tests/`: passed.
 - CLI smoke in `/tmp/td-smoke`: dry-run preview, refusal with open letters
   (exit 2), real run after archiving the letter — session deletion hit the
   idempotent "no session found" path, tarball contained the full root
   including the state backup, directory removed.
+- Real PATH repair on the maintainer host: `doctor` flagged the missing
+  PATH entry, `doctor --fix` wrote `~/.local/bin/agentpost`, and
+  `agentpost --version` then resolved directly.
 
 ## Earlier verification
 
@@ -111,7 +117,7 @@ git history for the v0.1.0 STATUS text.
 
 ## Suggested next steps
 
-1. Publish 0.2.0 to PyPI so users can `pipx install agentpost`.
+1. ~~Publish to PyPI~~ — done: 0.2.0 is on PyPI; publish 0.3.0 so `pipx install` includes teardown and the PATH repair.
 2. Run one real multi-role team for a few days; tune retry/backoff only if
    `state/notify.log` shows the defaults are wrong.
 3. Decide on the parallel-lane design (topic-sticky routing, per-role

@@ -19,14 +19,17 @@ is in `agentpost/adapters.py` so other harnesses can be added later.
 Python 3.9 or newer is required, plus the Devin CLI (`devin`) logged in.
 
 ```sh
-pipx install agentpost          # once published to PyPI
+pipx install agentpost          # from PyPI; pipx puts the command in ~/.local/bin
 # or, from a checkout:
 python3 -m pip install --user /path/to/agentpost
 ```
 
-If the `agentpost` script is not on `PATH`, use `python3 -m agentpost` instead or
-add pip's user script directory to `PATH` (`~/Library/Python/3.x/bin` on macOS,
-`~/.local/bin` on most Linux systems).
+pipx is the recommended installer because its bin directory is usually
+already on `PATH`. If you install with plain `pip` and the `agentpost` script
+ends up outside `PATH`, you do not have to edit shell profiles yourself:
+`python3 -m agentpost doctor --fix` writes a small shim into a directory that
+is already on `PATH` (preferring `~/.local/bin`). `python3 -m agentpost`
+always works as a fallback.
 
 Verify the host is ready:
 
