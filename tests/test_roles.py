@@ -34,6 +34,8 @@ def test_new_team_questionnaire_writes_config(tmp_path):
     root = tmp_path / "myteam"
     work = tmp_path / "proj"
     work.mkdir()
+    (root / "duties").mkdir(parents=True)
+    (root / "duties" / "coder.md").write_text("implement things")
     lines, out = collect_output()
     answers = feed(
         [
@@ -104,6 +106,8 @@ def test_add_and_edit_role(tmp_path):
 def test_edit_preserves_duty_file(tmp_path):
     root = tmp_path / "team"
     write_team(root, {"coder": {"cwd": "/tmp", "duty_file": "duties/coder.md"}})
+    (root / "duties").mkdir(parents=True)
+    (root / "duties" / "coder.md").write_text("implement things")
     lines, out = collect_output()
     # pressing enter on the duty question keeps the @file reference
     edit_role(root, "coder", input_func=feed(["", "", ""]), out=out)
@@ -215,3 +219,70 @@ def test_new_team_up_failure_keeps_config(tmp_path):
     config = new_team(root, input_func=answers, out=out, up_fn=broken_up)
     assert config.exists()  # team.json survives a failed first start
     assert any("startup failed" in line for line in lines)
+
+
+def test_prompt_role_offers_to_create_missing_cwd(tmp_path):
+    root = tmp_path / "team"
+    missing = tmp_path / "not-there-yet"
+    lines, out = collect_output()
+    # cwd answer, then "y" to create it, duty inline, sandbox, no more roles, no start
+    answers = feed(["team", "solo", str(missing), "y", "do things", "y", "n", "n"])
+    new_team(root, input_func=answers, out=out, up_fn=lambda r, **kw: None)
+    assert missing.is_dir()
+    assert any("created" in line for line in lines)
+
+
+def test_prompt_role_decline_create_cwd_warns_but_continues(tmp_path):
+    root = tmp_path / "team"
+    missing = tmp_path / "not-there-yet"
+    lines, out = collect_output()
+    answers = feed(["team", "solo", str(missing), "n", "do things", "y", "n", "n"])
+    new_team(root, input_func=answers, out=out, up_fn=lambda r, **kw: None)
+    assert not missing.is_dir()
+    assert any("must exist before" in line for line in lines)
+
+
+def test_prompt_role_cwd_no_question_when_dir_exists(tmp_path):
+    root = tmp_path / "team"
+    work = tmp_path / "proj"
+    work.mkdir()
+    # if the existence question fired, answers would misalign and the duty would land wrong
+    answers = feed(["team", "solo", str(work), "do things", "y", "n", "n"])
+    config = new_team(root, input_func=answers, out=lambda line: None)
+    data = json.loads(config.read_text())
+    assert data["roles"]["solo"]["duty"] == "do things"
+
+
+def test_prompt_role_missing_duty_file_warns_and_retypes(tmp_path):
+    root = tmp_path / "team"
+    work = tmp_path / "proj"
+    work.mkdir()
+    (root / "duties").mkdir(parents=True)
+    (root / "duties" / "coder.md").write_text("real duty")
+    lines, out = collect_output()
+    answers = feed([
+        "team", "solo", str(work),
+        "@duties/typo.md",   # first answer: file missing
+        "n",                 # do not keep -> retype
+        "@duties/coder.md",  # second answer: exists
+        "y", "n", "n",
+    ])
+    config = new_team(root, input_func=answers, out=out)
+    data = json.loads(config.read_text())
+    assert data["roles"]["solo"]["duty_file"] == "duties/coder.md"
+    assert any("does not exist" in line for line in lines)
+
+
+def test_prompt_role_missing_duty_file_keep_anyway(tmp_path):
+    root = tmp_path / "team"
+    work = tmp_path / "proj"
+    work.mkdir()
+    answers = feed([
+        "team", "solo", str(work),
+        "@duties/not-yet.md",  # missing, but user will write it later
+        "y",                   # keep anyway
+        "y", "n", "n",
+    ])
+    config = new_team(root, input_func=answers, out=lambda line: None)
+    data = json.loads(config.read_text())
+    assert data["roles"]["solo"]["duty_file"] == "duties/not-yet.md"

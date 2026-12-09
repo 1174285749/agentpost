@@ -75,19 +75,45 @@ def prompt_role(
         raise TeamError(str(exc))
 
     cwd_default = str(existing.get("cwd", "") or root)
-    cwd = ask("working directory for %s" % name, cwd_default, input_func, out)
-    cwd = str(Path(cwd).expanduser())
+    cwd = str(Path(ask("working directory for %s" % name, cwd_default, input_func, out)).expanduser())
+    if not Path(cwd).is_dir() and "worktree" not in existing:
+        if ask_yes_no("directory %s does not exist; create it now?" % cwd, True, input_func, out):
+            Path(cwd).mkdir(parents=True, exist_ok=True)
+            out("created %s" % cwd)
+        else:
+            out(
+                "note: %s must exist before 'agentpost up' (or be created by a worktree spec in team.json)"
+                % cwd
+            )
 
     duty: Dict[str, object] = {}
     current_duty = str(existing.get("duty", "") or "")
     current_duty_file = str(existing.get("duty_file", "") or "")
     hint = current_duty or ("@" + current_duty_file if current_duty_file else "")
-    answer = ask(
-        "duty of %s (one or two sentences; or @path/to/file.md for a longer text)" % name,
-        hint,
-        input_func,
-        out,
-    )
+    while True:
+        answer = ask(
+            "duty of %s (one or two sentences; or @path/to/file.md for a longer text)" % name,
+            hint,
+            input_func,
+            out,
+        )
+        if not answer.startswith("@"):
+            break
+        referenced = Path(answer[1:]).expanduser()
+        if not referenced.is_absolute():
+            referenced = root / answer[1:]
+        if referenced.is_file():
+            break
+        out("warning: %s does not exist" % referenced)
+        if not ask_yes_no(
+            "keep this answer anyway? (no: retype; yes: you must create the file before 'agentpost up')",
+            False,
+            input_func,
+            out,
+        ):
+            hint = ""  # retype from scratch rather than editing the typo
+            continue
+        break
     if answer.startswith("@"):
         duty["duty_file"] = answer[1:]
     elif answer:
