@@ -9,9 +9,10 @@ import time
 from pathlib import Path
 from typing import Iterable, List, Optional
 
-from . import __version__
+from . import __version__, hostsetup, lifecycle, roles as role_ops
 from .mailbox import AgentbusError, Letter, Mailbox
 from .notify import Notifier, NotifyOptions, queue_notification
+from .team import TeamError, find_root, migrate_v0, open_mailbox
 from .watchdog import watch as watch_loop
 
 
@@ -21,16 +22,15 @@ def resolve_root(value: Optional[str]) -> Path:
     env_root = os.environ.get("AGENTBUS_ROOT")
     if env_root:
         return Path(env_root).expanduser().resolve()
-    current = Path.cwd().resolve()
-    for candidate in (current,) + tuple(current.parents):
-        if (candidate / "agentbus.json").exists():
-            return candidate
-    return current
+    found = find_root(Path.cwd())
+    if found is not None:
+        return found
+    return Path.cwd().resolve()
 
 
 def add_root_argument(parser: argparse.ArgumentParser, suppress_default: bool = False) -> None:
     kwargs = {
-        "help": "mailbox root (default: AGENTBUS_ROOT, nearest parent with agentbus.json, or current directory)"
+        "help": "mailbox root (default: AGENTBUS_ROOT, nearest parent with team.json or agentbus.json, or current directory)"
     }
     if suppress_default:
         kwargs["default"] = argparse.SUPPRESS
@@ -104,6 +104,82 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("--once", action="store_true", help="scan once and exit (suitable for launchd StartInterval)")
     watch.add_argument("--interval", type=float, default=120.0, help="continuous scan interval seconds (default: 120)")
     watch.set_defaults(func=cmd_watch)
+
+    new = subparsers.add_parser("new", help="create a team interactively (questionnaire)")
+    add_root_argument(new, suppress_default=True)
+    new.add_argument("path", nargs="?", help="team directory to create (default: resolved root)")
+    new.set_defaults(func=cmd_new)
+
+    migrate = subparsers.add_parser("migrate", help="convert a legacy agentbus.json root to team.json")
+    add_root_argument(migrate, suppress_default=True)
+    migrate.set_defaults(func=cmd_migrate)
+
+    up = subparsers.add_parser("up", help="converge reality to team.json: sessions, windows, watchdog")
+    add_root_argument(up, suppress_default=True)
+    up.add_argument("--dry-run", action="store_true", help="print what would change without doing it")
+    up.add_argument("--no-windows", action="store_true", help="do not open Terminal windows")
+    up.set_defaults(func=cmd_up)
+
+    down = subparsers.add_parser("down", help="stop the watchdog; sessions and letters are kept")
+    add_root_argument(down, suppress_default=True)
+    down.set_defaults(func=cmd_down)
+
+    status = subparsers.add_parser("status", help="show sessions, windows, open letters, watchdog")
+    add_root_argument(status, suppress_default=True)
+    status.set_defaults(func=cmd_status)
+
+    open_cmd = subparsers.add_parser("open", help="open a Terminal window for one role")
+    add_root_argument(open_cmd, suppress_default=True)
+    open_cmd.add_argument("role")
+    open_cmd.set_defaults(func=cmd_open)
+
+    say = subparsers.add_parser("say", help="write a letter to a role as the user")
+    add_root_argument(say, suppress_default=True)
+    say.add_argument("role")
+    say.add_argument("message", nargs="?", help="message text (default: read from stdin)")
+    say.add_argument("--no-notify", action="store_true", help="write only; do not queue a wake-up")
+    say.set_defaults(func=cmd_say)
+
+    reset = subparsers.add_parser("reset", help="replace a role's session with a fresh one plus handoff")
+    add_root_argument(reset, suppress_default=True)
+    reset.add_argument("role")
+    reset.set_defaults(func=cmd_reset)
+
+    role = subparsers.add_parser("role", help="maintain team.json roles")
+    role_sub = role.add_subparsers(dest="role_command", required=True)
+
+    role_add = role_sub.add_parser("add", help="add a role interactively")
+    add_root_argument(role_add, suppress_default=True)
+    role_add.set_defaults(func=cmd_role_add)
+
+    role_edit = role_sub.add_parser("edit", help="edit a role interactively; enter keeps current values")
+    add_root_argument(role_edit, suppress_default=True)
+    role_edit.add_argument("role")
+    role_edit.set_defaults(func=cmd_role_edit)
+
+    role_remove = role_sub.add_parser("remove", help="remove a role from team.json")
+    add_root_argument(role_remove, suppress_default=True)
+    role_remove.add_argument("role")
+    role_remove.add_argument("--reassign-to", help="hand open letters to this role instead of blocking")
+    role_remove.set_defaults(func=cmd_role_remove)
+
+    role_rename = role_sub.add_parser("rename", help="rename a role, moving its inbox and session routing")
+    add_root_argument(role_rename, suppress_default=True)
+    role_rename.add_argument("old")
+    role_rename.add_argument("new")
+    role_rename.set_defaults(func=cmd_role_rename)
+
+    doctor = subparsers.add_parser("doctor", help="check host prerequisites and print fixes")
+    doctor.set_defaults(func=cmd_doctor)
+
+    watchdog = subparsers.add_parser("watchdog", help="install or remove the launchd watchdog")
+    watchdog_sub = watchdog.add_subparsers(dest="watchdog_command", required=True)
+    for name, helptext in (("install", "install the launchd watchdog"), ("uninstall", "remove the launchd watchdog"), ("status", "show watchdog installation status")):
+        sub = watchdog_sub.add_parser(name, help=helptext)
+        add_root_argument(sub, suppress_default=True)
+        if name == "install":
+            sub.add_argument("--interval", type=int, default=120, help="seconds between scans (default: 120)")
+        sub.set_defaults(func=cmd_watchdog)
     return parser
 
 
@@ -137,7 +213,7 @@ def read_body(args: argparse.Namespace) -> str:
 
 
 def cmd_send(args: argparse.Namespace) -> int:
-    mailbox = Mailbox(resolve_root(args.root))
+    mailbox = open_mailbox(resolve_root(args.root))
     letter = mailbox.send(
         to=args.to,
         sender=args.sender,
@@ -177,7 +253,7 @@ def collect_letters(mailbox: Mailbox, role: Optional[str], status_filter: str) -
 
 
 def cmd_list(args: argparse.Namespace) -> int:
-    mailbox = Mailbox(resolve_root(args.root))
+    mailbox = open_mailbox(resolve_root(args.root))
     if args.role:
         mailbox.require_role(args.role)
     rows = collect_letters(mailbox, args.role, args.status)
@@ -202,7 +278,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def cmd_read(args: argparse.Namespace) -> int:
-    mailbox = Mailbox(resolve_root(args.root))
+    mailbox = open_mailbox(resolve_root(args.root))
     letter = mailbox.find_letter(args.message_id)
     text = letter.path.read_text(encoding="utf-8")
     sys.stdout.write(text)
@@ -212,7 +288,7 @@ def cmd_read(args: argparse.Namespace) -> int:
 
 
 def cmd_archive(args: argparse.Namespace) -> int:
-    mailbox = Mailbox(resolve_root(args.root))
+    mailbox = open_mailbox(resolve_root(args.root))
     letter = mailbox.archive(args.message_id)
     print(letter.path)
     return 0
@@ -221,7 +297,7 @@ def cmd_archive(args: argparse.Namespace) -> int:
 def cmd_wait(args: argparse.Namespace) -> int:
     if args.timeout < 0 or args.interval <= 0:
         raise AgentbusError("timeout must be non-negative and interval must be positive")
-    mailbox = Mailbox(resolve_root(args.root))
+    mailbox = open_mailbox(resolve_root(args.root))
     mailbox.require_role(args.role)
     deadline = time.time() + args.timeout
     while True:
@@ -238,7 +314,7 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
 
 def cmd_notify(args: argparse.Namespace) -> int:
-    mailbox = Mailbox(resolve_root(args.root))
+    mailbox = open_mailbox(resolve_root(args.root))
     options = NotifyOptions(
         max_attempts=args.max_attempts,
         retry_delay=args.retry_delay,
@@ -251,8 +327,116 @@ def cmd_notify(args: argparse.Namespace) -> int:
 def cmd_watch(args: argparse.Namespace) -> int:
     if args.interval <= 0:
         raise AgentbusError("watch interval must be positive")
-    mailbox = Mailbox(resolve_root(args.root))
+    mailbox = open_mailbox(resolve_root(args.root))
     watch_loop(mailbox, interval=args.interval, once=args.once)
+    return 0
+
+
+def cmd_new(args: argparse.Namespace) -> int:
+    explicit = Path(args.path).expanduser().resolve() if args.path else None
+    root = explicit or resolve_root(args.root)
+    if explicit and args.root and explicit != resolve_root(args.root):
+        raise AgentbusError("new path and --root disagree")
+    role_ops.new_team(root)
+    return 0
+
+
+def cmd_migrate(args: argparse.Namespace) -> int:
+    root = resolve_root(args.root)
+    report = migrate_v0(root)
+    print("migrated roles: %s" % ", ".join(report["roles"]))
+    if report["sessions"]:
+        print("migrated sessions: %s" % ", ".join(report["sessions"]))
+    if report["skipped"]:
+        print("skipped unusable entries: %s" % ", ".join(report["skipped"]))
+    print("legacy config moved to %s" % report["legacy_config"])
+    print("next step: edit %s to add role duties, then run 'agentbus --root %s up'" % (root / "team.json", root))
+    return 0
+
+
+def cmd_up(args: argparse.Namespace) -> int:
+    root = resolve_root(args.root)
+    if not (root / "team.json").exists() and (root / "agentbus.json").exists():
+        print("detected a legacy agentbus.json configuration; migrating it first")
+        report = migrate_v0(root)
+        print("migrated roles: %s (legacy config moved to %s)" % (", ".join(report["roles"]), report["legacy_config"]))
+    lifecycle.up(root, dry_run=args.dry_run, windows=not args.no_windows)
+    return 0
+
+
+def cmd_down(args: argparse.Namespace) -> int:
+    return lifecycle.down(resolve_root(args.root))
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    root = resolve_root(args.root)
+    for line in lifecycle.status_lines(root):
+        print(line)
+    print(hostsetup.watchdog_install_status(root))
+    return 0
+
+
+def cmd_open(args: argparse.Namespace) -> int:
+    launcher = lifecycle.open_role_window(resolve_root(args.root), args.role)
+    print("opened %s" % launcher)
+    return 0
+
+
+def cmd_say(args: argparse.Namespace) -> int:
+    message = args.message
+    if message is None:
+        if sys.stdin.isatty():
+            raise AgentbusError("usage: agentbus say <role> \"message\" (or pipe the message on stdin)")
+        message = sys.stdin.read()
+    if not message.strip():
+        raise AgentbusError("message must not be empty")
+    letter = lifecycle.say(resolve_root(args.root), args.role, message, notify=not args.no_notify)
+    print(letter.path)
+    return 0
+
+
+def cmd_reset(args: argparse.Namespace) -> int:
+    lifecycle.reset_role(resolve_root(args.root), args.role)
+    print("run 'agentbus open %s' if you want a window for the new session" % args.role)
+    return 0
+
+
+def cmd_role_add(args: argparse.Namespace) -> int:
+    root = resolve_root(args.root)
+    role_ops.add_role(root)
+    print("run 'agentbus --root %s up' to apply" % root)
+    return 0
+
+
+def cmd_role_edit(args: argparse.Namespace) -> int:
+    root = resolve_root(args.root)
+    role_ops.edit_role(root, args.role)
+    print("run 'agentbus --root %s up' to apply" % root)
+    return 0
+
+
+def cmd_role_remove(args: argparse.Namespace) -> int:
+    role_ops.remove_role(resolve_root(args.root), args.role, reassign_to=args.reassign_to)
+    return 0
+
+
+def cmd_role_rename(args: argparse.Namespace) -> int:
+    role_ops.rename_role(resolve_root(args.root), args.old, args.new)
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    return hostsetup.run_doctor()
+
+
+def cmd_watchdog(args: argparse.Namespace) -> int:
+    root = resolve_root(args.root)
+    if args.watchdog_command == "install":
+        hostsetup.install_watchdog(root, interval=args.interval)
+    elif args.watchdog_command == "uninstall":
+        hostsetup.uninstall_watchdog(root)
+    else:
+        print(hostsetup.watchdog_install_status(root))
     return 0
 
 
