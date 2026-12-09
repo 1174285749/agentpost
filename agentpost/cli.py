@@ -1,4 +1,4 @@
-"""Command line interface for agentbus."""
+"""Command line interface for agentpost."""
 from __future__ import annotations
 
 import argparse
@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Iterable, List, Optional
 
 from . import __version__, hostsetup, lifecycle, roles as role_ops
-from .mailbox import AgentbusError, Letter, Mailbox
+from .mailbox import AgentpostError, Letter, Mailbox
 from .notify import Notifier, NotifyOptions, queue_notification
 from .team import TeamError, find_root, migrate_v0, open_mailbox
 from .watchdog import watch as watch_loop
@@ -19,7 +19,7 @@ from .watchdog import watch as watch_loop
 def resolve_root(value: Optional[str]) -> Path:
     if value:
         return Path(value).expanduser().resolve()
-    env_root = os.environ.get("AGENTBUS_ROOT")
+    env_root = os.environ.get("AGENTPOST_ROOT") or os.environ.get("AGENTBUS_ROOT")
     if env_root:
         return Path(env_root).expanduser().resolve()
     found = find_root(Path.cwd())
@@ -30,7 +30,7 @@ def resolve_root(value: Optional[str]) -> Path:
 
 def add_root_argument(parser: argparse.ArgumentParser, suppress_default: bool = False) -> None:
     kwargs = {
-        "help": "mailbox root (default: AGENTBUS_ROOT, nearest parent with team.json or agentbus.json, or current directory)"
+        "help": "mailbox root (default: AGENTPOST_ROOT, nearest parent with team.json or agentbus.json, or current directory)"
     }
     if suppress_default:
         kwargs["default"] = argparse.SUPPRESS
@@ -39,10 +39,10 @@ def add_root_argument(parser: argparse.ArgumentParser, suppress_default: bool = 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="agentbus",
+        prog="agentpost",
         description="Filesystem mailboxes and wake-up notifications for persistent agent sessions.",
     )
-    parser.add_argument("--version", action="version", version="agentbus " + __version__)
+    parser.add_argument("--version", action="version", version="agentpost " + __version__)
     add_root_argument(parser)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -187,7 +187,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     explicit = Path(args.path).expanduser().resolve() if args.path else None
     root = explicit or resolve_root(args.root)
     if explicit and args.root and explicit != resolve_root(args.root):
-        raise AgentbusError("init path and --root disagree")
+        raise AgentpostError("init path and --root disagree")
     roles: List[str] = []
     roles.extend(args.roles or [])
     roles.extend(args.role_list or [])
@@ -296,7 +296,7 @@ def cmd_archive(args: argparse.Namespace) -> int:
 
 def cmd_wait(args: argparse.Namespace) -> int:
     if args.timeout < 0 or args.interval <= 0:
-        raise AgentbusError("timeout must be non-negative and interval must be positive")
+        raise AgentpostError("timeout must be non-negative and interval must be positive")
     mailbox = open_mailbox(resolve_root(args.root))
     mailbox.require_role(args.role)
     deadline = time.time() + args.timeout
@@ -326,7 +326,7 @@ def cmd_notify(args: argparse.Namespace) -> int:
 
 def cmd_watch(args: argparse.Namespace) -> int:
     if args.interval <= 0:
-        raise AgentbusError("watch interval must be positive")
+        raise AgentpostError("watch interval must be positive")
     mailbox = open_mailbox(resolve_root(args.root))
     watch_loop(mailbox, interval=args.interval, once=args.once)
     return 0
@@ -336,7 +336,7 @@ def cmd_new(args: argparse.Namespace) -> int:
     explicit = Path(args.path).expanduser().resolve() if args.path else None
     root = explicit or resolve_root(args.root)
     if explicit and args.root and explicit != resolve_root(args.root):
-        raise AgentbusError("new path and --root disagree")
+        raise AgentpostError("new path and --root disagree")
     role_ops.new_team(root)
     return 0
 
@@ -350,7 +350,7 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     if report["skipped"]:
         print("skipped unusable entries: %s" % ", ".join(report["skipped"]))
     print("legacy config moved to %s" % report["legacy_config"])
-    print("next step: edit %s to add role duties, then run 'agentbus --root %s up'" % (root / "team.json", root))
+    print("next step: edit %s to add role duties, then run 'agentpost --root %s up'" % (root / "team.json", root))
     return 0
 
 
@@ -386,10 +386,10 @@ def cmd_say(args: argparse.Namespace) -> int:
     message = args.message
     if message is None:
         if sys.stdin.isatty():
-            raise AgentbusError("usage: agentbus say <role> \"message\" (or pipe the message on stdin)")
+            raise AgentpostError("usage: agentpost say <role> \"message\" (or pipe the message on stdin)")
         message = sys.stdin.read()
     if not message.strip():
-        raise AgentbusError("message must not be empty")
+        raise AgentpostError("message must not be empty")
     letter = lifecycle.say(resolve_root(args.root), args.role, message, notify=not args.no_notify)
     print(letter.path)
     return 0
@@ -397,21 +397,21 @@ def cmd_say(args: argparse.Namespace) -> int:
 
 def cmd_reset(args: argparse.Namespace) -> int:
     lifecycle.reset_role(resolve_root(args.root), args.role)
-    print("run 'agentbus open %s' if you want a window for the new session" % args.role)
+    print("run 'agentpost open %s' if you want a window for the new session" % args.role)
     return 0
 
 
 def cmd_role_add(args: argparse.Namespace) -> int:
     root = resolve_root(args.root)
     role_ops.add_role(root)
-    print("run 'agentbus --root %s up' to apply" % root)
+    print("run 'agentpost --root %s up' to apply" % root)
     return 0
 
 
 def cmd_role_edit(args: argparse.Namespace) -> int:
     root = resolve_root(args.root)
     role_ops.edit_role(root, args.role)
-    print("run 'agentbus --root %s up' to apply" % root)
+    print("run 'agentpost --root %s up' to apply" % root)
     return 0
 
 
@@ -447,8 +447,8 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         return int(args.func(args))
     except KeyboardInterrupt:
         return 130
-    except (AgentbusError, OSError) as exc:
-        print("agentbus: error: %s" % exc, file=sys.stderr)
+    except (AgentpostError, OSError) as exc:
+        print("agentpost: error: %s" % exc, file=sys.stderr)
         return 2
     except BrokenPipeError:
         return 0

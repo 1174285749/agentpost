@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from typing import Callable, List, Optional
 
-from .mailbox import AgentbusError, Mailbox
+from .mailbox import AgentpostError, Mailbox
 from .notify import queue_notification, timestamp
 
 
@@ -35,7 +35,7 @@ def scan_once(
         emit("[%s] watchdog queued notification: %s (to-%s)" % (timestamp(), role, role))
         queued.append(role)
     if errors:
-        raise AgentbusError("could not queue notification for " + ", ".join(errors))
+        raise AgentpostError("could not queue notification for " + ", ".join(errors))
     return queued
 
 

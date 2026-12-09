@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from agentbus.lifecycle import (
+from agentpost.lifecycle import (
     bootstrap_prompt,
     build_handoff,
     down,
@@ -14,8 +14,8 @@ from agentbus.lifecycle import (
     up,
     watchdog_running,
 )
-from agentbus.mailbox import load_letter
-from agentbus.team import TeamError, load_team, open_mailbox, save_team, session_id_for
+from agentpost.mailbox import load_letter
+from agentpost.team import TeamError, load_team, open_mailbox, save_team, session_id_for
 
 
 def completed(returncode=0, stdout=""):
@@ -93,7 +93,7 @@ def test_bootstrap_prompt_covers_protocol(workspace):
     assert "status: open" in prompt
     assert "--to <role> --from coder" in prompt
     assert "archive <id>" in prompt
-    assert prompt.rstrip().endswith("AGENTBUS_ROLE_READY coder")
+    assert prompt.rstrip().endswith("AGENTPOST_ROLE_READY coder")
 
 
 def test_bootstrap_prompt_includes_handoff_when_resetting(workspace):
@@ -125,7 +125,7 @@ def test_up_creates_sessions_launchers_windows_and_watchdog(workspace):
     assert (root / "launchers" / "planner.command").exists()
     assert (root / "mailbox" / "to-coder").is_dir()
     assert len(env.windows_opened) == 2
-    assert "AGENTBUS_ROLE_READY" in env.created["planner"][1]
+    assert "AGENTPOST_ROLE_READY" in env.created["planner"][1]
 
 
 def test_up_is_idempotent(workspace):
@@ -302,7 +302,7 @@ def test_reset_role_writes_handoff_and_replaces_session(workspace):
 
 
 def test_sandbox_scope_warning_and_clear(tmp_path):
-    from agentbus.lifecycle import sandbox_scope_warnings
+    from agentpost.lifecycle import sandbox_scope_warnings
 
     root = tmp_path / "team"
     outside = tmp_path / "outside"

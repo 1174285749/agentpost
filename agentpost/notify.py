@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from .adapters import WakeAdapter, create_adapter
-from .mailbox import AgentbusError, Letter, LockUnavailable, Mailbox, interprocess_lock, validate_role
+from .mailbox import AgentpostError, Letter, LockUnavailable, Mailbox, interprocess_lock, validate_role
 
 
 @dataclass(frozen=True)
@@ -36,9 +36,9 @@ def notification_prompt(mailbox: Mailbox, role: str, letters: List[Letter]) -> s
         shown += " and %d more" % (len(letters) - 10)
     box = mailbox.box_dir(role)
     archive = mailbox.archive_dir
-    archive_cmd = "agentbus --root %s archive 0001" % shlex.quote(str(mailbox.root))
+    archive_cmd = "agentpost --root %s archive 0001" % shlex.quote(str(mailbox.root))
     return (
-        "[agentbus automatic notification] mailbox to-%s now has %d open message(s): %s\n"
+        "[agentpost automatic notification] mailbox to-%s now has %d open message(s): %s\n"
         "This notice is only a wake-up signal, not a business instruction. The authoritative work items are the letters "
         "with `status: open` in `%s`. Read and process every open letter according to your own role instructions; "
         "do not merely acknowledge or reply to this notification.\n"
@@ -86,9 +86,9 @@ class Notifier:
     def notify(self, role: str, options: NotifyOptions = NotifyOptions()) -> int:
         validate_role(role)
         if options.max_attempts < 1:
-            raise AgentbusError("max_attempts must be at least 1")
+            raise AgentpostError("max_attempts must be at least 1")
         if options.lock_attempts < 0:
-            raise AgentbusError("lock_attempts must not be negative")
+            raise AgentpostError("lock_attempts must not be negative")
         target = self.mailbox.target_for(role)
         adapter = self._adapter_for(target)
         lock_path = self.mailbox.state_dir / "locks" / ("notify-" + role + ".lock")
@@ -182,7 +182,7 @@ def queue_notification(mailbox: Mailbox, role: str) -> subprocess.Popen:
     validate_role(role)
     mailbox.ensure_layout()
     log_path = mailbox.state_dir / "notify.log"
-    command = [sys.executable, "-m", "agentbus", "--root", str(mailbox.root), "notify", role]
+    command = [sys.executable, "-m", "agentpost", "--root", str(mailbox.root), "notify", role]
     with log_path.open("ab") as log:
         process = subprocess.Popen(
             command,

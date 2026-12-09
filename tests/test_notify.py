@@ -2,9 +2,9 @@ import json
 import subprocess
 from pathlib import Path
 
-from agentbus.adapters import DevinAdapter, LockInfo
-from agentbus.mailbox import Mailbox, interprocess_lock
-from agentbus.notify import Notifier, NotifyOptions, child_environment, notification_prompt
+from agentpost.adapters import DevinAdapter, LockInfo
+from agentpost.mailbox import Mailbox, interprocess_lock
+from agentpost.notify import Notifier, NotifyOptions, child_environment, notification_prompt
 
 
 def completed(returncode=0, stdout=""):

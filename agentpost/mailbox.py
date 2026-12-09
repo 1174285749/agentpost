@@ -1,4 +1,4 @@
-"""Filesystem mailbox primitives for agentbus."""
+"""Filesystem mailbox primitives for agentpost."""
 from __future__ import annotations
 
 import errno
@@ -26,15 +26,15 @@ ID_PREFIX_RE = re.compile(r"^(\d+)")
 PLAIN_SCALAR_RE = re.compile(r"^[\w][\w .()/@+-]*$")
 
 
-class AgentbusError(Exception):
-    """Base exception for user-facing agentbus errors."""
+class AgentpostError(Exception):
+    """Base exception for user-facing agentpost errors."""
 
 
-class MailboxError(AgentbusError):
+class MailboxError(AgentpostError):
     """Raised for mailbox format, routing, or storage errors."""
 
 
-class LockUnavailable(AgentbusError):
+class LockUnavailable(AgentpostError):
     """Raised when a non-blocking interprocess lock is already held."""
 
 
@@ -345,7 +345,7 @@ class Mailbox:
         try:
             config = json.loads(self.config_path.read_text(encoding="utf-8"))
         except FileNotFoundError as exc:
-            raise MailboxError("missing config %s; run 'agentbus init' first" % self.config_path) from exc
+            raise MailboxError("missing config %s; run 'agentpost init' first" % self.config_path) from exc
         except json.JSONDecodeError as exc:
             raise MailboxError("invalid JSON in %s: %s" % (self.config_path, exc)) from exc
         if not isinstance(config, dict):
@@ -393,7 +393,7 @@ class Mailbox:
         validate_role(role)
         if role not in self.discover_roles():
             raise MailboxError(
-                "unknown role %r; initialize it with 'agentbus init --role %s' or create %s"
+                "unknown role %r; initialize it with 'agentpost init --role %s' or create %s"
                 % (role, role, self.box_dir(role))
             )
         return role

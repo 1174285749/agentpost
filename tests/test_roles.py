@@ -2,10 +2,10 @@ import json
 
 import pytest
 
-from agentbus.roles import add_role, edit_role, new_team, remove_role, rename_role
-from agentbus.team import TeamError, load_state, load_team, open_mailbox, save_team, session_id_for
-from agentbus.lifecycle import say
-from agentbus.team import record_session
+from agentpost.roles import add_role, edit_role, new_team, remove_role, rename_role
+from agentpost.team import TeamError, load_state, load_team, open_mailbox, save_team, session_id_for
+from agentpost.lifecycle import say
+from agentpost.team import record_session
 
 
 def feed(answers):

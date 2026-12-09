@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from agentbus.mailbox import Mailbox, MailboxError
-from agentbus.team import (
+from agentpost.mailbox import Mailbox, MailboxError
+from agentpost.team import (
     TeamError,
     TeamMailbox,
     find_root,
@@ -133,7 +133,7 @@ def test_team_mailbox_without_session_errors_honestly(tmp_path):
     mailbox = open_mailbox(root)
     with pytest.raises(MailboxError) as err:
         mailbox.target_for("coder")
-    assert "agentbus" in str(err.value) and "up" in str(err.value)
+    assert "agentpost" in str(err.value) and "up" in str(err.value)
 
 
 def test_open_mailbox_falls_back_to_v0(tmp_path):

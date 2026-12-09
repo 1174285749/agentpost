@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from agentbus.mailbox import Mailbox, MailboxError, load_letter, replace_metadata_value, split_frontmatter
+from agentpost.mailbox import Mailbox, MailboxError, load_letter, replace_metadata_value, split_frontmatter
 
 
 def test_init_creates_layout_and_config(tmp_path):

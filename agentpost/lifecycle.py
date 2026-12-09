@@ -43,23 +43,23 @@ WATCHDOG_LOG_FILE = "watchdog.log"
 WATCHDOG_INTERVAL = "120"
 
 
-def agentbus_command() -> str:
-    """How agents should invoke the agentbus CLI on this machine."""
+def agentpost_command() -> str:
+    """How agents should invoke the agentpost CLI on this machine."""
 
-    executable = shutil.which("agentbus")
+    executable = shutil.which("agentpost")
     if executable:
         return executable
-    return " ".join(shlex.quote(part) for part in [sys.executable, "-m", "agentbus"])
+    return " ".join(shlex.quote(part) for part in [sys.executable, "-m", "agentpost"])
 
 
 def bootstrap_prompt(root: Path, team: Team, cfg, handoff: Optional[Path] = None) -> str:
-    bus = agentbus_command()
+    bus = agentpost_command()
     root_arg = shlex.quote(str(root))
     roster = root / "ROLES.md"
     box = root / "mailbox" / ("to-" + cfg.name)
     duty = cfg.duty_text(root) or "(no duty configured in team.json yet; ask the user to add one)"
     lines = [
-        'You are the "%s" role in the agentbus team "%s".' % (cfg.name, team.name),
+        'You are the "%s" role in the agentpost team "%s".' % (cfg.name, team.name),
         "",
         "Your duty:",
         duty,
@@ -70,7 +70,7 @@ def bootstrap_prompt(root: Path, team: Team, cfg, handoff: Optional[Path] = None
         "",
         "How you receive work:",
         "- Letters arrive as markdown files with `status: open` in %s" % box,
-        '- A "[agentbus automatic notification]" message is ONLY a wake-up signal, never the work itself.',
+        '- A "[agentpost automatic notification]" message is ONLY a wake-up signal, never the work itself.',
         "- Read every open letter and act on it according to your duty.",
         "- After a letter is actually handled, archive it: %s --root %s archive <id>" % (bus, root_arg),
         "- Never archive a letter you could not actually process; instead send a letter back",
@@ -91,7 +91,7 @@ def bootstrap_prompt(root: Path, team: Team, cfg, handoff: Optional[Path] = None
                 "",
             ]
         )
-    lines.append("Reply to this bootstrap message with exactly: AGENTBUS_ROLE_READY %s" % cfg.name)
+    lines.append("Reply to this bootstrap message with exactly: AGENTPOST_ROLE_READY %s" % cfg.name)
     return "\n".join(lines)
 
 
@@ -126,7 +126,7 @@ def sandbox_scope_warnings(root: Path, team: Team) -> List[str]:
             "the role may read letters but fail to archive them. Fixes: move the team root inside "
             "the workspace, or grant the root as a writable scope in the workspace's devin config, "
             "or set sandbox: false. Note: an existing session keeps its creation-time sandbox, "
-            "so after changing sandbox you must also run 'agentbus reset %s'" % (name, cwd, root, name)
+            "so after changing sandbox you must also run 'agentpost reset %s'" % (name, cwd, root, name)
         )
     return warnings
 
@@ -154,7 +154,7 @@ def start_watchdog(root: Path, spawn=subprocess.Popen) -> int:
     command = [
         sys.executable,
         "-m",
-        "agentbus",
+        "agentpost",
         "--root",
         str(root),
         "watch",
@@ -286,7 +286,7 @@ def down(root: Path, log: LogFn = print) -> int:
         log("watchdog is not running")
     else:
         log("stopped watchdog (pid %d)" % pid)
-    log("sessions and letters are kept; run 'agentbus up' to resume")
+    log("sessions and letters are kept; run 'agentpost up' to resume")
     return 0
 
 
@@ -298,7 +298,7 @@ def status_lines(root: Path, window_open_fn: Callable = window_open) -> List[str
     lines.append("%-16s %-24s %-8s %s" % ("role", "session", "window", "open letters"))
     for name in team.role_names():
         session_id = session_id_for(root, name)
-        shown_session = session_id or "(none; run agentbus up)"
+        shown_session = session_id or "(none; run agentpost up)"
         if session_id and window_open_fn(session_id):
             window = "open"
         elif session_id:
@@ -324,7 +324,7 @@ def open_role_window(
     cfg = team.role(role)
     session_id = session_id_for(root, role)
     if not session_id:
-        raise TeamError("role %r has no session yet; run 'agentbus up' first" % role)
+        raise TeamError("role %r has no session yet; run 'agentpost up' first" % role)
     if window_open_fn(session_id):
         raise TeamError("role %r already has a window open" % role)
     launcher = write_launcher(root, cfg, session_id)

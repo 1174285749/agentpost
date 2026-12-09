@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from agentbus.sessions import (
+from agentpost.sessions import (
     create_session,
     parse_session_listing,
     pid_alive,
@@ -12,7 +12,7 @@ from agentbus.sessions import (
     window_open,
     write_launcher,
 )
-from agentbus.team import TeamError
+from agentpost.team import TeamError
 
 
 def completed(returncode=0, stdout=""):
@@ -54,7 +54,7 @@ class FakeDevin:
                 return completed(self.print_rc, "boom")
             self.next_id += 1
             self.sessions.add("sess-%d" % self.next_id)
-            return completed(0, "AGENTBUS_ROLE_READY coder")
+            return completed(0, "AGENTPOST_ROLE_READY coder")
         return completed(0, "")
 
 

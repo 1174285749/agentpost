@@ -70,7 +70,7 @@ def doctor_checks(runner: Runner = default_runner, devin_executable: Optional[st
                             False,
                             "Terminal automation is not allowed",
                             "grant access in System Settings > Privacy & Security > Automation, "
-                            "then rerun 'agentbus doctor'",
+                            "then rerun 'agentpost doctor'",
                         )
                     )
             except (OSError, subprocess.TimeoutExpired, TypeError) as exc:
@@ -107,7 +107,7 @@ def run_doctor(
 
 def launchd_label(root: Path) -> str:
     digest = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:8]
-    return "com.agentbus.%s" % digest
+    return "com.agentpost.%s" % digest
 
 
 def launchd_plist_path(root: Path) -> Path:
@@ -115,10 +115,10 @@ def launchd_plist_path(root: Path) -> Path:
 
 
 def watchdog_command(root: Path) -> List[str]:
-    executable = shutil.which("agentbus")
+    executable = shutil.which("agentpost")
     if executable:
         return [executable, "--root", str(root), "watch", "--once"]
-    return [sys.executable, "-m", "agentbus", "--root", str(root), "watch", "--once"]
+    return [sys.executable, "-m", "agentpost", "--root", str(root), "watch", "--once"]
 
 
 def build_launchd_plist(root: Path, interval: int = 120) -> dict:
@@ -140,7 +140,7 @@ def install_watchdog(
     out: Callable[[str], None] = print,
 ) -> Path:
     if sys.platform != "darwin":
-        raise TeamError("watchdog install currently supports macOS launchd only; run 'agentbus watch' directly instead")
+        raise TeamError("watchdog install currently supports macOS launchd only; run 'agentpost watch' directly instead")
     root = Path(root).expanduser().resolve()
     plist_path = launchd_plist_path(root)
     plist_path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,7 +153,7 @@ def install_watchdog(
             "launchctl load failed: %s" % (proc.stdout or "").strip() or "unknown error"
         )
     out("installed %s (every %ds)" % (plist_path, interval))
-    out("uninstall with: agentbus --root %s watchdog uninstall" % root)
+    out("uninstall with: agentpost --root %s watchdog uninstall" % root)
     return plist_path
 
 

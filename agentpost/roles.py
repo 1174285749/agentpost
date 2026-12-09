@@ -1,7 +1,7 @@
 """Interactive team bootstrap (`new`) and role maintenance.
 
 These commands only edit team.json (plus mailbox moves for rename/remove);
-applying the result is always `agentbus up`. All prompts go through
+applying the result is always `agentpost up`. All prompts go through
 injectable input/output functions so tests can drive them.
 """
 from __future__ import annotations
@@ -126,10 +126,10 @@ def new_team(
     root = Path(root).expanduser().resolve()
     config = team_config_path(root)
     if config.exists():
-        raise TeamError("%s already exists; edit it or use 'agentbus role ...'" % config)
+        raise TeamError("%s already exists; edit it or use 'agentpost role ...'" % config)
     if (root / "agentbus.json").exists():
         raise TeamError(
-            "%s already has a legacy agentbus.json; run 'agentbus migrate' instead of 'new'" % root
+            "%s already has a legacy agentbus.json; run 'agentpost migrate' instead of 'new'" % root
         )
     root.mkdir(parents=True, exist_ok=True)
 
@@ -158,7 +158,7 @@ def new_team(
     save_team(root, data)
     out("")
     out("wrote %s" % config)
-    out("next step: agentbus --root %s up" % root)
+    out("next step: agentpost --root %s up" % root)
     return config
 
 
@@ -168,7 +168,7 @@ def _load_editable(root: Path):
     try:
         data = json.loads(config.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise TeamError("missing %s; run 'agentbus new' first" % config)
+        raise TeamError("missing %s; run 'agentpost new' first" % config)
     except json.JSONDecodeError as exc:
         raise TeamError("invalid JSON in %s: %s" % (config, exc))
     if not isinstance(data.get("roles"), dict):
@@ -183,7 +183,7 @@ def add_role(root: Path, input_func: InputFn = input, out: OutFn = print) -> str
         raise TeamError("role name must not be empty")
     name = result["name"]
     if name in data["roles"]:
-        raise TeamError("role %r already exists; use 'agentbus role edit %s'" % (name, name))
+        raise TeamError("role %r already exists; use 'agentpost role edit %s'" % (name, name))
     data["roles"][name] = result["data"]
     save_team(root, data)
     out("added role %r to team.json" % name)
@@ -243,7 +243,7 @@ def remove_role(root: Path, name: str, reassign_to: Optional[str] = None, out: O
             retired[name] = entry
         save_state(root, state)
         out("removed routing for %r; its session is recorded as retired, not deleted" % name)
-    out("removed role %r from team.json; run 'agentbus up' to apply" % name)
+    out("removed role %r from team.json; run 'agentpost up' to apply" % name)
 
 
 def rename_role(root: Path, old: str, new: str, out: OutFn = print) -> None:
@@ -281,4 +281,4 @@ def rename_role(root: Path, old: str, new: str, out: OutFn = print) -> None:
     if isinstance(sessions, dict) and old in sessions:
         sessions[new] = sessions.pop(old)
         save_state(root, state)
-    out("renamed role %r to %r; run 'agentbus up' to apply" % (old, new))
+    out("renamed role %r to %r; run 'agentpost up' to apply" % (old, new))

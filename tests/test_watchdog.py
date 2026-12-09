@@ -1,9 +1,9 @@
 import json
 import time
 
-from agentbus import cli
-from agentbus.mailbox import Mailbox
-from agentbus.watchdog import scan_once
+from agentpost import cli
+from agentpost.mailbox import Mailbox
+from agentpost.watchdog import scan_once
 
 
 def configure_target(mailbox, role="alpha", **overrides):
@@ -41,12 +41,12 @@ def test_cli_send_queues_notification_using_devin_stub(tmp_path, monkeypatch):
     stub = tmp_path / "devin-stub"
     output = tmp_path / "stub-output.txt"
     stub.write_text(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$AGENTBUS_STUB_OUTPUT\"\nprintf 'delivered\\n'\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$AGENTPOST_STUB_OUTPUT\"\nprintf 'delivered\\n'\n",
         encoding="utf-8",
     )
     stub.chmod(0o755)
     configure_target(mailbox, devin_executable=str(stub))
-    monkeypatch.setenv("AGENTBUS_STUB_OUTPUT", str(output))
+    monkeypatch.setenv("AGENTPOST_STUB_OUTPUT", str(output))
 
     assert cli.main(["--root", str(root), "send", "--to", "alpha", "--from", "tester", "--subject", "wake", "--body", "body"]) == 0
 
@@ -56,4 +56,4 @@ def test_cli_send_queues_notification_using_devin_stub(tmp_path, monkeypatch):
     assert output.exists(), "asynchronous notification did not invoke the Devin stub"
     invocation = output.read_text()
     assert "-r test-session" in invocation
-    assert "agentbus automatic notification" in invocation
+    assert "agentpost automatic notification" in invocation

@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from agentbus.hostsetup import (
+from agentpost.hostsetup import (
     build_launchd_plist,
     doctor_checks,
     install_watchdog,
@@ -15,7 +15,7 @@ from agentbus.hostsetup import (
     uninstall_watchdog,
     watchdog_install_status,
 )
-from agentbus.team import TeamError
+from agentpost.team import TeamError
 
 
 def completed(returncode=0, stdout=""):
@@ -78,7 +78,7 @@ def test_launchd_label_is_stable_and_unique(tmp_path):
     root_b = tmp_path / "b"
     assert launchd_label(root_a) == launchd_label(root_a)
     assert launchd_label(root_a) != launchd_label(root_b)
-    assert launchd_label(root_a).startswith("com.agentbus.")
+    assert launchd_label(root_a).startswith("com.agentpost.")
 
 
 def test_build_launchd_plist(tmp_path):

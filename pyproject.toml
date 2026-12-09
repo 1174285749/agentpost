@@ -3,13 +3,13 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agentbus"
+name = "agentpost"
 version = "0.2.0"
 description = "Filesystem mailboxes and wake-up notifications for persistent agent sessions"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
-authors = [{ name = "agentbus contributors" }]
+authors = [{ name = "agentpost contributors" }]
 dependencies = []
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -26,10 +26,10 @@ classifiers = [
 ]
 
 [project.scripts]
-agentbus = "agentbus.cli:main"
+agentpost = "agentpost.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["agentbus*"]
+include = ["agentpost*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

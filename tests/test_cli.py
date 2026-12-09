@@ -2,8 +2,8 @@ import json
 
 import pytest
 
-from agentbus.cli import main, resolve_root
-from agentbus.team import load_team, save_team
+from agentpost.cli import main, resolve_root
+from agentpost.team import load_team, save_team
 
 
 def write_team(root, roles, **extra):
@@ -24,7 +24,7 @@ def test_resolve_root_finds_team_and_legacy(tmp_path, monkeypatch):
 def test_resolve_root_prefers_explicit_and_env(tmp_path, monkeypatch):
     explicit = tmp_path / "explicit"
     envroot = tmp_path / "envroot"
-    monkeypatch.setenv("AGENTBUS_ROOT", str(envroot))
+    monkeypatch.setenv("AGENTPOST_ROOT", str(envroot))
     assert resolve_root(str(explicit)) == explicit.resolve()
     assert resolve_root(None) == envroot.resolve()
 

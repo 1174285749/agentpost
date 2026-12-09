@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from .mailbox import AgentbusError, clean_scalar
+from .mailbox import AgentpostError, clean_scalar
 
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -28,7 +28,7 @@ class WakeResult:
     command: List[str]
 
 
-class AdapterError(AgentbusError):
+class AdapterError(AgentpostError):
     """Raised for wake-up adapter configuration errors."""
 
 
