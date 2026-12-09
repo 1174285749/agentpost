@@ -116,3 +116,39 @@ def test_cli_role_rename_end_to_end(tmp_path, capsys):
     rc = main(["--root", str(root), "role", "rename", "coder", "dev"])
     assert rc == 0
     assert "dev" in load_team(root).roles
+
+
+def test_cli_bare_invocation_prints_intro(capsys):
+    rc = main([])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "agentpost guide" in out
+    assert "agentpost doctor" in out
+    assert "agentpost new" in out
+
+
+def test_cli_help_epilog_has_quickstart(capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--help"])
+    assert excinfo.value.code == 0
+    out = capsys.readouterr().out
+    assert "quick start" in out
+    assert "agentpost teardown" in out
+    assert "agentpost guide" in out
+
+
+def test_cli_guide_prints_manual(capsys):
+    rc = main(["guide"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "lifecycle in five commands" in out
+    assert "agentpost teardown" in out
+    assert "docker compose" in out
+
+
+def test_doctor_success_points_to_next_step(tmp_path, capsys):
+    rc = main(["doctor"])
+    out = capsys.readouterr().out
+    if rc == 0:
+        assert "next step" in out
+        assert "agentpost guide" in out

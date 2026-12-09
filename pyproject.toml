@@ -25,6 +25,10 @@ classifiers = [
   "Topic :: Software Development",
 ]
 
+[project.urls]
+Homepage = "https://github.com/1174285749/agentpost"
+Repository = "https://github.com/1174285749/agentpost"
+
 [project.scripts]
 agentpost = "agentpost.cli:main"
 

@@ -12,6 +12,7 @@ from typing import Iterable, List, Optional
 from . import __version__, hostsetup, lifecycle, roles as role_ops, teardown as teardown_ops
 from .mailbox import AgentpostError, Letter, Mailbox
 from .notify import Notifier, NotifyOptions, queue_notification
+from .quickstart import EPILOG, GUIDE, INTRO
 from .team import TeamError, find_root, migrate_v0, open_mailbox
 from .watchdog import watch as watch_loop
 
@@ -41,10 +42,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="agentpost",
         description="Filesystem mailboxes and wake-up notifications for persistent agent sessions.",
+        epilog=EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version="agentpost " + __version__)
     add_root_argument(parser)
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers = parser.add_subparsers(dest="command")
+
+    guide = subparsers.add_parser("guide", help="print the in-terminal user manual")
+    guide.set_defaults(func=cmd_guide)
 
     init = subparsers.add_parser("init", help="initialize a mailbox root")
     add_root_argument(init, suppress_default=True)
@@ -451,6 +457,11 @@ def cmd_teardown(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_guide(args: argparse.Namespace) -> int:
+    sys.stdout.write(GUIDE)
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     return hostsetup.run_doctor(fix=args.fix)
 
@@ -469,6 +480,9 @@ def cmd_watchdog(args: argparse.Namespace) -> int:
 def main(argv: Optional[Iterable[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if not hasattr(args, "func"):
+        sys.stdout.write(INTRO)
+        return 0
     try:
         return int(args.func(args))
     except KeyboardInterrupt:

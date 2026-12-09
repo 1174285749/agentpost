@@ -202,6 +202,7 @@ def run_doctor(
         out("%d check(s) failed" % failures)
         return 1
     out("all checks passed")
+    out("next step: agentpost new <team-dir> — or read the manual with 'agentpost guide'")
     return 0
 
 
