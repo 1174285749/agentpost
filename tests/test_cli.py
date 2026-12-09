@@ -160,10 +160,12 @@ def test_send_positional_recipient_and_default_sender(tmp_path, monkeypatch):
     root = tmp_path / "team"
     root.mkdir()
     (root / "team.json").write_text(jsonlib.dumps({"team": "t", "roles": {"dev": {"cwd": "/tmp", "sandbox": False}}}))
+    (root / "mailbox" / "to-dev").mkdir(parents=True)
     rc = main(["--root", str(root), "send", "dev", "--type", "task", "--subject", "hi", "--body", "body text", "--no-notify"])
     assert rc == 0
-    letters = list((root / "mailbox" / "to-dev").glob("*.json"))
+    letters = list((root / "mailbox" / "to-dev").glob("*.md"))
     assert len(letters) == 1
-    data = jsonlib.loads(letters[0].read_text())
-    assert data["to"] == "dev"
-    assert data["from"] == "user"
+    content = letters[0].read_text()
+    assert "to: dev" in content
+    assert "from: user" in content
+    assert "body text" in content
