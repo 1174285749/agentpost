@@ -50,29 +50,34 @@ pytest
 ## Quick start
 
 ```sh
-agentpost new ~/myteam      # questionnaire: team name, roles, duties, directories
-agentpost up                # create sessions, open windows, start the watchdog
+agentpost new ~/myteam      # questionnaire; at the end it offers to start the team
 ```
 
-Pick a team root **inside the roles' shared working directory** (or make the
-working directory a parent of the team root): sandboxed roles can only write
-inside their own workspace, and archiving letters is a write. If a role works
-in `~/proj`, `agentpost new ~/proj/.agentpost` is a safe layout. `up` prints a
-warning for every sandboxed role whose workspace does not contain the team
-root.
+That is the whole quick start: the questionnaire ends with
+"start the team now?", and answering yes creates the sessions, opens the
+Terminal windows and starts the watchdog in one go. (`agentpost new --no-start`
+writes only `team.json`; `agentpost up` converges later.)
 
-`new` only writes `~/myteam/team.json` (or pass a path: `agentpost new PATH`).
-`up` then:
+Sandboxed roles can only write inside their own workspace, and archiving
+letters is a write — so when the team root is outside a role's workspace,
+`up` automatically grants `Write(<root>/**)` in that workspace's devin config
+(merging into `permissions.allow`, backing the file up first, never removing
+anything you wrote). You can still pick a team root inside the roles' shared
+working directory to skip even that.
 
-1. creates one persistent Devin session per role that lacks one — the first
+`up` converges reality to `team.json`:
+
+1. creates declared git worktrees (see below) and grants missing write scopes;
+2. creates one persistent Devin session per role that lacks one — the first
    message each session sees explains the mailbox protocol and its duty;
-2. generates `ROLES.md` (the roster every role re-reads on wake-up) and a
+3. generates `ROLES.md` (the roster every role re-reads on wake-up) and a
    `launchers/<role>.command` script per role;
-3. opens a Terminal window per role (macOS; skipped with `--no-windows`);
-4. starts the background watchdog, which re-notifies roles that still have
+4. opens a Terminal window per role (macOS; skipped with `--no-windows`);
+5. starts the background watchdog, which re-notifies roles that still have
    open mail.
 
-Use `agentpost up --dry-run` to preview actions without executing them.
+Use `agentpost up --dry-run` to preview actions without executing them;
+`up` is idempotent, so rerun it any time the config changes.
 
 From then on you can simply talk in any role's window. Roles also talk to
 each other: a letter written with `agentpost send` wakes the recipient, who
@@ -173,6 +178,37 @@ role, and send the first letter of the next round.
   `permission_mode`, `process_model` (default `daemon`),
   `respect_workspace_trust` (default false), `model`, `devin_executable`,
   `harness` (default `devin`).
+- Optional per-role `worktree`: declarative git worktree creation. `cwd` is
+  the worktree path; the spec says how to create it when missing:
+
+  ```json
+  "dev": {
+    "cwd": "~/myProject/wt-mylane",
+    "sandbox": false,
+    "worktree": {
+      "repo": "~/myProject/AuditCore",
+      "branch": "lane/mylane",
+      "base": "origin/master",
+      "links": [".venv_audit", "frontend/node_modules"]
+    }
+  }
+  ```
+
+  `up` runs `git worktree add` (reusing the branch if it already exists) and
+  symlinks each `links` entry — relative paths inside the repo — back into the
+  source repo, so heavy ignored directories (virtualenvs, node_modules) are
+  shared instead of rebuilt. Existing directories are never touched.
+  `teardown` reports surviving worktrees with the exact removal command.
+
+## Presets: parameterized team templates
+
+`agentpost new --preset <dir-or-name>` starts a team from a preset directory:
+a `preset.json` manifest plus template files. The manifest declares variables
+to ask for, files to scaffold with `{{variable}}` substitution, the team's
+roles (optionally with the worktree question), and opening letters sent once
+the team is up. Everything product- or simulation-specific lives in the preset
+— agentpost itself stays generic. Preset names resolve in
+`~/.config/agentpost/presets/<name>/`, or pass a directory path directly.
 
 ## Mailbox layout
 

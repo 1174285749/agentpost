@@ -15,8 +15,7 @@ Create your first team:           agentpost new ~/myteam
 
 EPILOG = """quick start:
   agentpost doctor          check host prerequisites (fix hints included)
-  agentpost new ~/myteam    questionnaire: team name, roles, duties, directories
-  agentpost up              create sessions, open windows, start the watchdog
+  agentpost new ~/myteam    questionnaire; offers to start the team at the end
   agentpost say coder "hi"  write a letter to a role as yourself
   agentpost status          sessions, windows, open letters, watchdog state
   agentpost teardown        finish a lane: cleanup sessions, archive, remove
@@ -56,13 +55,20 @@ done. Nothing ever requires you to relay messages by hand.
          the team root) for a longer text. This is what the role session is
          told it is for.
        - sandbox: sandboxed roles can only WRITE inside their own working
-         directory. Archiving a letter is a write — so either keep the team
-         root inside the role's working directory (the default answers do
-         this), or grant write scopes in that workspace's devin config.
-     `new` only writes team.json. Nothing starts yet.
+         directory. Archiving a letter is a write — when the team root is
+         outside the workspace, `up` grants Write(<root>/**) in the
+         workspace's devin config automatically (merge-only, with backup).
+     The questionnaire ends with "start the team now?" — yes runs `up`
+     immediately. --no-start writes team.json only.
+     `agentpost new --preset <dir-or-name>` instead starts from a preset: a
+     manifest that asks variables, scaffolds duty/config files, defines the
+     roles (optionally offering a git worktree for repo roles) and sends
+     opening letters once the team is up. Names resolve in
+     ~/.config/agentpost/presets/.
 
   3. agentpost up          (run it on the host terminal, not inside an agent session)
      Converges reality to team.json:
+       - creates declared git worktrees and grants missing write scopes;
        - creates one persistent Devin session per missing role (the first
          message it sees teaches it the mailbox protocol) — allow a minute
          or two per role;
