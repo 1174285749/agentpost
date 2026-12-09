@@ -564,3 +564,22 @@ def test_up_creates_declared_worktree_before_validation(tmp_path):
     )
     assert wt.is_dir()
     assert any("create git worktree" in line for line in logs)
+
+
+def test_validate_workdirs_tolerates_declared_worktree_in_dry_run(tmp_path):
+    repo = make_git_repo(tmp_path / "repo")
+    root = tmp_path / "team"
+    wt = tmp_path / "wt-lane"  # does not exist; only a dry-run, so never created
+    write_team_with_worktree(root, wt, repo)
+    env = FakeEnvironment()
+    logs = []
+    up(
+        root,
+        dry_run=True,
+        log=logs.append,
+        create_session_fn=env.create_session,
+        window_open_fn=env.window_open,
+        open_window_fn=env.open_window,
+    )
+    assert any("would create git worktree" in line for line in logs)
+    assert not wt.exists()

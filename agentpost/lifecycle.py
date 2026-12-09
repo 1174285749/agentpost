@@ -169,7 +169,9 @@ def validate_workdirs(team: Team) -> List[str]:
     problems = []
     for name in team.role_names():
         cfg = team.roles[name]
-        if not cfg.cwd_path().is_dir():
+        if not cfg.cwd_path().is_dir() and not cfg.worktree:
+            # a declared worktree is created by converge_worktrees before this runs;
+            # in dry-run it is part of the plan rather than a problem
             problems.append("role %r: directory %s does not exist" % (name, cfg.cwd_path()))
         # duty_file readability is checked here so `up` fails before creating anything
         cfg.duty_text(team.root)
