@@ -20,6 +20,7 @@ from typing import Callable, Dict, List, Optional
 
 from .mailbox import atomic_write_text, clean_scalar, validate_role
 from .notify import child_environment, queue_notification
+from .rotation import converge_compaction_hooks, notes_path
 from .sessions import (
     create_session,
     open_terminal_window,
@@ -54,6 +55,19 @@ def agentpost_command() -> str:
     return " ".join(shlex.quote(part) for part in [sys.executable, "-m", "agentpost"])
 
 
+WORKING_STYLE = [
+    "Working style:",
+    "- When open work splits into independent pieces (different files or areas, no ordering",
+    "  dependency), run them in parallel with background subagents instead of one after another.",
+    "  You are explicitly allowed to use subagents for this. Keep letters, archiving, decisions and",
+    "  anything touching shared state in your own session, and respect the concurrency limits in",
+    "  your duty or the project's rules.",
+    "- If agentpost writes to you that the session has been compacted too often, follow that letter:",
+    "  write handoff notes and request rotation, so a fresh session continues the work.",
+    "",
+]
+
+
 def bootstrap_prompt(root: Path, team: Team, cfg, handoff: Optional[Path] = None) -> str:
     bus = agentpost_command()
     root_arg = shlex.quote(str(root))
@@ -84,6 +98,7 @@ def bootstrap_prompt(root: Path, team: Team, cfg, handoff: Optional[Path] = None
         "- List your inbox with: %s --root %s list %s" % (bus, root_arg, cfg.name),
         "",
     ]
+    lines.extend(WORKING_STYLE)
     if handoff is not None:
         lines.extend(
             [
@@ -363,6 +378,8 @@ def up(
 
     for message in converge_write_scopes(root, team, dry_run=dry_run, log=log):
         step(message)
+    for message in converge_compaction_hooks(root, team, dry_run=dry_run, log=log):
+        step(message)
 
     if dry_run:
         step("ensure mailbox layout in %s" % root)
@@ -518,9 +535,23 @@ def build_handoff(root: Path, role: str) -> Path:
         "read the full files for anything still relevant, then continue open work.",
         "Letters live in %s and %s." % (root / "mailbox", root / "mailbox" / "archive"),
         "",
-        "| id | to | from | status | subject |",
-        "|---|---|---|---|---|",
     ]
+    notes = notes_path(root, role)
+    if notes.exists():
+        lines.extend(
+            [
+                "## Notes written by the previous session (read these first)",
+                "",
+                str(notes),
+                "",
+            ]
+        )
+    lines.extend(
+        [
+            "| id | to | from | status | subject |",
+            "|---|---|---|---|---|",
+        ]
+    )
     for letter in recent:
         lines.append(
             "| %s | %s | %s | %s | %s |"

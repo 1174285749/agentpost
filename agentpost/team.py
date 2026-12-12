@@ -44,10 +44,12 @@ ROLE_KEYS = {
     "devin_executable",
     "model",
     "worktree",
+    "rotate_after_compactions",
 }
 WORKTREE_KEYS = {"repo", "branch", "base", "links"}
 DEFAULTS_KEYS = ROLE_KEYS - {"cwd", "duty", "duty_file", "worktree"}  # worktree specs are inherently per-role
 BOOL_KEYS = {"sandbox", "respect_workspace_trust"}
+DEFAULT_ROTATE_AFTER_COMPACTIONS = 3
 
 
 class TeamError(AgentpostError):
@@ -149,6 +151,10 @@ class RoleConfig:
         self.devin_executable = clean_scalar(merged.get("devin_executable", ""))
         self.model = clean_scalar(merged.get("model", ""))
         self.worktree = _validate_worktree_spec(name, merged.get("worktree"))
+        rotate = merged.get("rotate_after_compactions", DEFAULT_ROTATE_AFTER_COMPACTIONS)
+        if isinstance(rotate, bool) or not isinstance(rotate, int) or rotate < 0:
+            raise TeamError("role %r: 'rotate_after_compactions' must be a non-negative integer (0 disables)" % name)
+        self.rotate_after_compactions = rotate
         self.raw = dict(data)
 
     def cwd_path(self) -> Path:
@@ -346,6 +352,11 @@ def render_roster(team: Team) -> str:
         "Read this file at the start of every wake-up: duties may have changed.",
         "",
     ]
+    from .lifecycle import WORKING_STYLE
+
+    lines.append("## " + WORKING_STYLE[0].rstrip(":"))
+    lines.append("")
+    lines.extend(WORKING_STYLE[1:])
     for name in team.role_names():
         cfg = team.roles[name]
         duty = cfg.duty_text(team.root) or "(no duty configured yet; ask the user or check your workspace notes)"

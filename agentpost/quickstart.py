@@ -106,6 +106,9 @@ done. Nothing ever requires you to relay messages by hand.
   agentpost open <role>                open a Terminal window for one role
   agentpost down / up                  pause / resume the watchdog and lane
   agentpost reset <role>               replace a bloated session (handoff auto-generated)
+  agentpost rotate <role>              hand over to a fresh session after this turn
+                                       (automatic after repeated compaction; needs
+                                       state/handoff/<role>-notes.md)
   agentpost role add|edit|remove|rename   maintain team.json interactively
   agentpost guide                      this manual
 

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Iterable, List, Optional
 
-from . import __version__, hostsetup, lifecycle, roles as role_ops, teardown as teardown_ops
+from . import __version__, hostsetup, lifecycle, rotation, roles as role_ops, teardown as teardown_ops
 from .mailbox import AgentpostError, Letter, Mailbox
 from .notify import Notifier, NotifyOptions, queue_notification
 from .quickstart import EPILOG, GUIDE, INTRO
@@ -153,6 +153,18 @@ def build_parser() -> argparse.ArgumentParser:
     add_root_argument(reset, suppress_default=True)
     reset.add_argument("role")
     reset.set_defaults(func=cmd_reset)
+
+    rotate = subparsers.add_parser(
+        "rotate", help="hand a role over to a fresh session once its current turn ends (needs handoff notes)"
+    )
+    add_root_argument(rotate, suppress_default=True)
+    rotate.add_argument("role")
+    rotate.add_argument("--execute", action="store_true", help=argparse.SUPPRESS)
+    rotate.set_defaults(func=cmd_rotate)
+
+    compacted = subparsers.add_parser("compacted", help="PostCompaction hook entry point (reads the hook payload on stdin)")
+    add_root_argument(compacted, suppress_default=True)
+    compacted.set_defaults(func=cmd_compacted)
 
     role = subparsers.add_parser("role", help="maintain team.json roles")
     role_sub = role.add_subparsers(dest="role_command", required=True)
@@ -429,6 +441,27 @@ def cmd_say(args: argparse.Namespace) -> int:
 def cmd_reset(args: argparse.Namespace) -> int:
     lifecycle.reset_role(resolve_root(args.root), args.role)
     print("run 'agentpost open %s' if you want a window for the new session" % args.role)
+    return 0
+
+
+def cmd_rotate(args: argparse.Namespace) -> int:
+    root = resolve_root(args.root)
+    if args.execute:
+        return rotation.execute_rotation(root, args.role)
+    pid = rotation.request_rotation(root, args.role)
+    print("rotation of %r queued (pid %d); it runs after the current turn ends, log %s"
+          % (args.role, pid, root / "state" / rotation.ROTATE_LOG))
+    return 0
+
+
+def cmd_compacted(args: argparse.Namespace) -> int:
+    try:
+        context = rotation.record_compaction(resolve_root(args.root), sys.stdin.read())
+    except Exception as exc:  # a hook must never disturb the session it runs in
+        print("agentpost compacted: %s" % exc, file=sys.stderr)
+        return 0
+    if context:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": rotation.HOOK_EVENT, "additionalContext": context}}))
     return 0
 
 
