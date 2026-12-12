@@ -49,7 +49,7 @@ ROLE_KEYS = {
 WORKTREE_KEYS = {"repo", "branch", "base", "links"}
 DEFAULTS_KEYS = ROLE_KEYS - {"cwd", "duty", "duty_file", "worktree"}  # worktree specs are inherently per-role
 BOOL_KEYS = {"sandbox", "respect_workspace_trust"}
-DEFAULT_ROTATE_AFTER_COMPACTIONS = 3
+DEFAULT_ROTATE_AFTER_COMPACTIONS = 2
 
 
 class TeamError(AgentpostError):
@@ -352,11 +352,12 @@ def render_roster(team: Team) -> str:
         "Read this file at the start of every wake-up: duties may have changed.",
         "",
     ]
-    from .lifecycle import WORKING_STYLE
+    from .lifecycle import working_style
 
-    lines.append("## " + WORKING_STYLE[0].rstrip(":"))
+    style = working_style(str(Path(team.root) / "state" / "handoff" / "<your role>-notes.md"))
+    lines.append("## " + style[0].rstrip(":"))
     lines.append("")
-    lines.extend(WORKING_STYLE[1:])
+    lines.extend(style[1:])
     for name in team.role_names():
         cfg = team.roles[name]
         duty = cfg.duty_text(team.root) or "(no duty configured yet; ask the user or check your workspace notes)"

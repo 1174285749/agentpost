@@ -6,12 +6,14 @@ from typing import Callable, List, Optional
 
 from .mailbox import AgentpostError, Mailbox
 from .notify import queue_notification, timestamp
+from .rotation import pending_rotations, spawn_rotation
 
 
 def scan_once(
     mailbox: Mailbox,
     log: Optional[Callable[[str], None]] = None,
     spawn: Callable[[Mailbox, str], object] = queue_notification,
+    rotate: Callable = spawn_rotation,
 ) -> List[str]:
     """Queue one wake-up for every role that currently has open mail.
 
@@ -34,6 +36,13 @@ def scan_once(
             continue
         emit("[%s] watchdog queued notification: %s (to-%s)" % (timestamp(), role, role))
         queued.append(role)
+    for role in pending_rotations(mailbox.root):
+        try:
+            rotate(mailbox.root, role)
+        except Exception as exc:
+            errors.append("rotate %s: %s" % (role, exc))
+            continue
+        emit("[%s] watchdog started requested rotation: %s" % (timestamp(), role))
     if errors:
         raise AgentpostError("could not queue notification for " + ", ".join(errors))
     return queued

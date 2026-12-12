@@ -285,3 +285,22 @@ def test_notification_prompt_is_wake_up_notice_not_business_instruction(tmp_path
     assert "status to done" in prompt
     assert "archive" in prompt
     assert letter.path.stem in prompt
+
+
+def test_notification_is_deferred_while_a_rotation_is_pending(tmp_path):
+    mailbox = Mailbox(tmp_path)
+    mailbox.init(["alpha"])
+    configure_target(mailbox)
+    mailbox.send("alpha", "tester", "note", "work", "body")
+    calls = []
+    marker = mailbox.state_dir / "rotate-requests" / "alpha"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("requested\n")
+
+    adapter = DevinAdapter(runner=lambda command, **kwargs: calls.append(command) or completed(0, "ok"), home=tmp_path / "home")
+    result = Notifier(mailbox, adapter=adapter, sleep=lambda seconds: None, log=lambda line: None).notify(
+        "alpha", fast_options()
+    )
+
+    assert result == 0
+    assert calls == []

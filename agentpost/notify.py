@@ -101,6 +101,11 @@ class Notifier:
             return 0
 
     def _notify_holding_lock(self, role: str, target: dict, adapter: WakeAdapter, options: NotifyOptions) -> int:
+        from .rotation import request_marker
+
+        if request_marker(self.mailbox.root, role).exists():
+            self._log("%s is being rotated to a fresh session; deferring notification until it is done" % role)
+            return 0
         letters = self.mailbox.open_letters(role)
         if not letters:
             self._log("to-%s has no open messages; skipping %s notification" % (role, role))

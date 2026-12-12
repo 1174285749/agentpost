@@ -449,8 +449,9 @@ def cmd_rotate(args: argparse.Namespace) -> int:
     if args.execute:
         return rotation.execute_rotation(root, args.role)
     pid = rotation.request_rotation(root, args.role)
-    print("rotation of %r queued (pid %d); it runs after the current turn ends, log %s"
-          % (args.role, pid, root / "state" / rotation.ROTATE_LOG))
+    runner = "pid %d" % pid if pid else "the watchdog starts it within a few minutes"
+    print("rotation of %r requested (%s); it runs after the current turn ends, log %s"
+          % (args.role, runner, root / "state" / rotation.ROTATE_LOG))
     return 0
 
 

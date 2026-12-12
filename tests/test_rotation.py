@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from agentpost.cli import main
-from agentpost.lifecycle import WORKING_STYLE, bootstrap_prompt, build_handoff
+from agentpost.lifecycle import bootstrap_prompt, build_handoff
 from agentpost.mailbox import interprocess_lock
 from agentpost.rotation import (
     HOOK_CONFIG,
@@ -14,8 +14,11 @@ from agentpost.rotation import (
     execute_rotation,
     hook_command,
     notes_path,
+    pending_rotations,
     record_compaction,
+    request_marker,
     request_rotation,
+    summaries_path,
 )
 from agentpost.team import TeamError, load_team, open_mailbox, record_session, render_roster, save_team, session_id_for
 
@@ -39,15 +42,15 @@ def team(tmp_path):
     return root, work
 
 
-def payload(session_id):
-    return json.dumps({"hook_event_name": "PostCompaction", "summary": "...", "session_id": session_id})
+def payload(session_id, summary="..."):
+    return json.dumps({"hook_event_name": "PostCompaction", "summary": summary, "session_id": session_id})
 
 
 def test_rotate_after_compactions_defaults_and_validation(tmp_path):
     root = tmp_path / "team"
     write_team(root, {"a": {"cwd": "/tmp"}, "b": {"cwd": "/tmp", "rotate_after_compactions": 0}})
     team = load_team(root)
-    assert team.role("a").rotate_after_compactions == 3
+    assert team.role("a").rotate_after_compactions == 2
     assert team.role("b").rotate_after_compactions == 0
     for bad in (-1, True, "3"):
         with pytest.raises(TeamError):
@@ -94,12 +97,12 @@ def test_record_compaction_ignores_foreign_sessions_and_missing_roots(team, tmp_
 
 def test_record_compaction_requests_rotation_once_at_threshold(team):
     root, work = team
-    notified = []
+    notified, rotated = [], []
     notify = lambda mailbox, role: notified.append(role)
+    rotate = lambda root, role, require_notes: rotated.append((role, require_notes))
 
-    assert record_compaction(root, payload("sess-old"), notify=notify) is None
-    assert record_compaction(root, payload("sess-old"), notify=notify) is None
-    context = record_compaction(root, payload("sess-old"), notify=notify)
+    assert record_compaction(root, payload("sess-old"), notify=notify, rotate=rotate) is None
+    context = record_compaction(root, payload("sess-old"), notify=notify, rotate=rotate)
 
     letters = open_mailbox(root).open_letters("dev")
     assert len(letters) == 1
@@ -107,18 +110,55 @@ def test_record_compaction_requests_rotation_once_at_threshold(team):
     body = letters[0].path.read_text()
     assert str(notes_path(root, "dev")) in body
     assert "rotate dev" in body
+    assert str(request_marker(root, "dev")) in body
     assert letters[0].message_id in context
     assert notified == ["dev"]
 
-    assert record_compaction(root, payload("sess-old"), notify=notify) is not None
+    assert "Letter" in record_compaction(root, payload("sess-old"), notify=notify, rotate=rotate)
     assert len(open_mailbox(root).open_letters("dev")) == 1
     assert notified == ["dev"]
-    assert json.loads(compactions_path(root).read_text())["dev"]["count"] == 4
+    assert rotated == []
+    assert json.loads(compactions_path(root).read_text())["dev"]["count"] == 3
+
+
+def test_record_compaction_forces_rotation_once_after_two_more_compactions(team):
+    root, work = team
+    rotated = []
+    rotate = lambda root, role, require_notes: rotated.append((role, require_notes))
+    for _ in range(3):
+        record_compaction(root, payload("sess-old"), notify=lambda m, r: None, rotate=rotate)
+    assert rotated == []
+
+    context = record_compaction(root, payload("sess-old"), notify=lambda m, r: None, rotate=rotate)
+    assert rotated == [("dev", False)]
+    assert "will be replaced" in context
+
+    record_compaction(root, payload("sess-old"), notify=lambda m, r: None, rotate=rotate)
+    assert rotated == [("dev", False)]
+
+
+def test_record_compaction_saves_summaries_per_session(team):
+    root, work = team
+    record_compaction(root, payload("sess-old", "first summary, history at /h/1.md"), notify=lambda m, r: None)
+    record_compaction(root, payload("sess-old", "second summary"), notify=lambda m, r: None)
+    text = summaries_path(root, "dev").read_text()
+    assert "sess-old" in text
+    assert "## Compaction 1" in text and "/h/1.md" in text
+    assert "## Compaction 2" in text and "second summary" in text
+
+    handoff = build_handoff(root, "dev").read_text()
+    assert str(summaries_path(root, "dev")) in handoff
+
+    record_session(root, "dev", "sess-new", retired="sess-old")
+    record_compaction(root, payload("sess-new", "fresh"), notify=lambda m, r: None)
+    text = summaries_path(root, "dev").read_text()
+    assert "sess-new" in text and "fresh" in text
+    assert "first summary" not in text
 
 
 def test_record_compaction_restarts_count_for_a_new_session_and_honours_disabled(team):
     root, work = team
-    for _ in range(3):
+    for _ in range(2):
         record_compaction(root, payload("sess-old"), notify=lambda m, r: None)
     record_session(root, "dev", "sess-new", retired="sess-old")
     assert record_compaction(root, payload("sess-new"), notify=lambda m, r: None) is None
@@ -132,8 +172,7 @@ def test_record_compaction_restarts_count_for_a_new_session_and_honours_disabled
 
 def test_cli_compacted_prints_hook_output_and_never_fails(team, monkeypatch, capsys):
     root, work = team
-    for _ in range(2):
-        record_compaction(root, payload("sess-old"), notify=lambda m, r: None)
+    record_compaction(root, payload("sess-old"), notify=lambda m, r: None)
     monkeypatch.setattr("agentpost.rotation.queue_notification", lambda m, r: None)
     monkeypatch.setattr("sys.stdin", io.StringIO(payload("sess-old")))
 
@@ -141,7 +180,7 @@ def test_cli_compacted_prints_hook_output_and_never_fails(team, monkeypatch, cap
 
     out = json.loads(capsys.readouterr().out)
     assert out["hookSpecificOutput"]["hookEventName"] == "PostCompaction"
-    assert "compacted 3 times" in out["hookSpecificOutput"]["additionalContext"]
+    assert "compacted 2 times" in out["hookSpecificOutput"]["additionalContext"]
 
     monkeypatch.setattr("sys.stdin", io.StringIO(payload("sess-old")))
     monkeypatch.setattr("agentpost.rotation.load_team", lambda r: (_ for _ in ()).throw(RuntimeError("boom")))
@@ -152,7 +191,17 @@ class FakeProc:
     pid = 4242
 
 
-def test_request_rotation_requires_notes_and_spawns_detached_execute(team):
+def test_request_rotation_inside_a_sandbox_only_leaves_the_request_for_the_watchdog(team, monkeypatch):
+    root, work = team
+    monkeypatch.setenv("DEVIN_SANDBOX", "true")
+    spawned = []
+    assert request_rotation(root, "dev", spawn=lambda *a, **k: spawned.append(a), require_notes=False) is None
+    assert spawned == []
+    assert pending_rotations(root) == ["dev"]
+
+
+def test_request_rotation_requires_notes_and_spawns_detached_execute(team, monkeypatch):
+    monkeypatch.delenv("DEVIN_SANDBOX", raising=False)
     root, work = team
     spawned = []
 
@@ -162,6 +211,8 @@ def test_request_rotation_requires_notes_and_spawns_detached_execute(team):
 
     with pytest.raises(TeamError, match="handoff notes"):
         request_rotation(root, "dev", spawn=spawn)
+    assert request_rotation(root, "dev", spawn=spawn, require_notes=False) == 4242
+    assert request_marker(root, "dev").exists()
     notes = notes_path(root, "dev")
     notes.parent.mkdir(parents=True, exist_ok=True)
     notes.write_text("goal: ship it\n")
@@ -185,6 +236,8 @@ class FakeAdapter:
 def fake_reset(calls):
     def reset(root, role, log):
         calls.append(role)
+        open_ids = [letter.subject for letter in open_mailbox(root).open_letters(role)]
+        assert not any("rotate" in subject for subject in open_ids), "successor must not see the rotation letter"
         record_session(root, role, "sess-new", retired=session_id_for(root, role))
         return "sess-new"
 
@@ -194,7 +247,12 @@ def fake_reset(calls):
 def test_execute_rotation_waits_for_idle_session_then_resets_and_reopens_window(team):
     root, work = team
     resets, sleeps, windows, notified, closed = [], [], [], [], []
+    request_marker(root, "dev").parent.mkdir(parents=True)
+    request_marker(root, "dev").write_text("requested\n")
     open_mailbox(root).send(to="dev", sender="user", message_type="task", subject="pending", body="x")
+    for _ in range(2):
+        record_compaction(root, payload("sess-old"), notify=lambda m, r: None)
+    rotation_letter = json.loads(compactions_path(root).read_text())["dev"]["letter"]
 
     rc = execute_rotation(
         root,
@@ -211,6 +269,10 @@ def test_execute_rotation_waits_for_idle_session_then_resets_and_reopens_window(
 
     assert rc == 0
     assert closed == ["sess-old"]
+    assert pending_rotations(root) == []
+    still_open = [letter.message_id for letter in open_mailbox(root).open_letters("dev")]
+    assert rotation_letter not in still_open
+    assert len(still_open) == 1
     assert len(sleeps) == 2
     assert resets == ["dev"]
     assert session_id_for(root, "dev") == "sess-new"
@@ -251,10 +313,13 @@ def test_handoff_points_to_notes_and_prompts_teach_parallel_work(team):
     assert str(notes) in handoff
 
     loaded = load_team(root)
-    assert "background subagents" in bootstrap_prompt(root, loaded, loaded.role("dev"))
+    prompt = bootstrap_prompt(root, loaded, loaded.role("dev"))
+    assert "background subagents" in prompt
+    assert "Keep your handoff notes current in %s" % notes in prompt
     roster = render_roster(loaded)
     assert "## Working style" in roster
-    assert WORKING_STYLE[1] in roster
+    assert "background subagents" in roster
+    assert "<your role>-notes.md" in roster
 
 
 def test_close_session_windows_ends_only_interactive_clients_of_that_session(team):

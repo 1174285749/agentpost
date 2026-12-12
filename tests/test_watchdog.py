@@ -34,6 +34,19 @@ def test_scan_once_queues_only_roles_with_open_mail(tmp_path):
     assert queued == ["alpha"]
 
 
+def test_scan_once_starts_requested_rotations_from_the_host(tmp_path):
+    mailbox = Mailbox(tmp_path)
+    mailbox.init(["alpha"])
+    marker = mailbox.state_dir / "rotate-requests" / "alpha"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("requested\n")
+    rotated = []
+
+    scan_once(mailbox, log=lambda line: None, spawn=lambda mb, role: None, rotate=lambda root, role: rotated.append(role))
+
+    assert rotated == ["alpha"]
+
+
 def test_cli_send_queues_notification_using_devin_stub(tmp_path, monkeypatch):
     root = tmp_path / "bus"
     mailbox = Mailbox(root)

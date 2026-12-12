@@ -10,6 +10,7 @@ with a fresh one that reads the notes first. Old sessions are kept.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -30,10 +31,28 @@ HOOK_EVENT = "PostCompaction"
 ROTATE_LOG = "rotate.log"
 ROTATE_POLL_SECONDS = 15.0
 ROTATE_MAX_WAIT_SECONDS = 6 * 3600.0
+FORCE_AFTER_EXTRA_COMPACTIONS = 2
 
 
 def notes_path(root: Path, role: str) -> Path:
     return Path(root) / "state" / "handoff" / (role + "-notes.md")
+
+
+def summaries_path(root: Path, role: str) -> Path:
+    return Path(root) / "state" / "handoff" / (role + "-compactions.md")
+
+
+def request_marker(root: Path, role: str) -> Path:
+    return Path(root) / "state" / "rotate-requests" / role
+
+
+def pending_rotations(root: Path) -> List[str]:
+    folder = Path(root) / "state" / "rotate-requests"
+    return sorted(path.name for path in folder.iterdir() if path.is_file()) if folder.is_dir() else []
+
+
+def in_sandbox() -> bool:
+    return os.environ.get("DEVIN_SANDBOX", "").strip().lower() in ("1", "true", "yes")
 
 
 def compactions_path(root: Path) -> Path:
@@ -122,24 +141,33 @@ def rotation_letter_body(root: Path, role: str, count: int) -> str:
             "",
             "1. Finish the current atomic step (a test run, a commit). Commit work in progress on its branch",
             "   rather than leaving large unexplained uncommitted changes.",
-            "2. Write the handoff notes (overwrite the file): %s" % notes_path(root, role),
+            "2. Bring the handoff notes up to date (they should already be mostly current): %s" % notes_path(root, role),
             "   Cover: the current goal; each open letter and its state; worktrees, branches, PRs and",
             "   commits; uncommitted changes; running processes or jobs and how to check them; temporary",
             "   files or scripts that matter; decisions made and why; next steps in order; what not to do.",
             "3. Archive this letter, then run as your LAST action and end your turn:",
             "   %s --root %s rotate %s" % (agentpost_command(), root_arg, role),
+            "   If a sandbox refuses that command, instead create the file %s" % request_marker(root, role),
+            "   (any content) with your file-writing tool; the host watchdog then starts the rotation.",
+            "   If archiving is refused, leave the letter: the rotation archives it.",
             "",
             "A fresh session takes over automatically after this turn ends and reads your notes first.",
             "Do not start new work after running the rotate command.",
+            "If this session keeps working and is compacted %d more times, agentpost rotates it anyway" % FORCE_AFTER_EXTRA_COMPACTIONS,
+            "once the current turn ends, using whatever notes exist at that point.",
         ]
     )
 
 
-def record_compaction(root: Path, payload: str, notify: Callable = queue_notification) -> Optional[str]:
+def record_compaction(
+    root: Path, payload: str, notify: Callable = queue_notification, rotate: Optional[Callable] = None
+) -> Optional[str]:
     """Count one compaction for the session in the hook payload.
 
-    Returns text to inject into the compacted session's context, or None.
-    Sessions that do not belong to this team are ignored.
+    Saves the compaction summary for a successor, asks the role to rotate at
+    the threshold, and forces rotation if it is still compacting
+    FORCE_AFTER_EXTRA_COMPACTIONS times later. Returns text to inject into the
+    compacted session's context, or None. Foreign sessions are ignored.
     """
 
     root = Path(root).expanduser().resolve()
@@ -165,10 +193,16 @@ def record_compaction(root: Path, payload: str, notify: Callable = queue_notific
         except (OSError, ValueError):
             counts = {}
         entry = counts.get(role)
+        summaries = summaries_path(root, role)
+        summaries.parent.mkdir(parents=True, exist_ok=True)
         if not isinstance(entry, dict) or entry.get("session_id") != session_id:
             entry = {"session_id": session_id, "count": 0}
+            atomic_write_text(summaries, "# Compaction summaries for role %r, session %s\n" % (role, session_id))
         entry["count"] = int(entry.get("count", 0)) + 1
         entry["last_at"] = timestamp()
+        summary = data.get("summary")
+        with summaries.open("a", encoding="utf-8") as handle:
+            handle.write("\n## Compaction %d (%s)\n\n%s\n" % (entry["count"], entry["last_at"], summary or "(no summary)"))
         due = threshold > 0 and entry["count"] >= threshold
         if due and not entry.get("letter"):
             mailbox = open_mailbox(root)
@@ -182,28 +216,29 @@ def record_compaction(root: Path, payload: str, notify: Callable = queue_notific
             entry["letter"] = letter.message_id
             entry["requested_at"] = timestamp()
             notify(mailbox, role)
+        forced = due and entry["count"] >= threshold + FORCE_AFTER_EXTRA_COMPACTIONS and not entry.get("forced_at")
+        if forced:
+            (rotate or request_rotation)(root, role, require_notes=False)
+            entry["forced_at"] = timestamp()
         counts[role] = entry
         atomic_write_text(path, json.dumps(counts, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
     if not due:
         return None
+    if entry.get("forced_at"):
+        return (
+            "[agentpost] This session has been compacted %d times and will be replaced by a fresh session when "
+            "the current turn ends. Update your handoff notes now and do not start new work." % entry["count"]
+        )
     return (
         "[agentpost] This session has been compacted %d times. Letter %s in your inbox asks you to write "
         "handoff notes and rotate to a fresh session. Do it at the next safe point." % (entry["count"], entry["letter"])
     )
 
 
-def request_rotation(root: Path, role: str, spawn: Callable = subprocess.Popen) -> int:
-    """Queue a detached rotation that runs once the role's current turn ends."""
+def spawn_rotation(root: Path, role: str, spawn: Callable = subprocess.Popen) -> int:
+    """Start the detached executor for a role; duplicates exit at once on the role's flock."""
 
-    root = Path(root).expanduser().resolve()
-    validate_role(role)
-    load_team(root).role(role)
-    if not session_id_for(root, role):
-        raise TeamError("role %r has no session yet; run 'agentpost up' first" % role)
-    notes = notes_path(root, role)
-    if not notes.exists() or not notes.read_text(encoding="utf-8").strip():
-        raise TeamError("write the handoff notes to %s before requesting rotation" % notes)
-    log_path = root / "state" / ROTATE_LOG
+    log_path = Path(root) / "state" / ROTATE_LOG
     log_path.parent.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, "-m", "agentpost", "--root", str(root), "rotate", role, "--execute"]
     with log_path.open("ab") as log:
@@ -216,6 +251,32 @@ def request_rotation(root: Path, role: str, spawn: Callable = subprocess.Popen) 
             env=child_environment(),
         )
     return process.pid
+
+
+def request_rotation(
+    root: Path, role: str, spawn: Callable = subprocess.Popen, require_notes: bool = True
+) -> Optional[int]:
+    """Record a rotation request and start it unless running inside a sandbox.
+
+    Creating a session needs the host's network, which a sandboxed agent (or
+    a hook running in its sandbox) does not have; there the request file is
+    picked up by the host-side watchdog on its next scan.
+    """
+
+    root = Path(root).expanduser().resolve()
+    validate_role(role)
+    load_team(root).role(role)
+    if not session_id_for(root, role):
+        raise TeamError("role %r has no session yet; run 'agentpost up' first" % role)
+    notes = notes_path(root, role)
+    if require_notes and (not notes.exists() or not notes.read_text(encoding="utf-8").strip()):
+        raise TeamError("write the handoff notes to %s before requesting rotation" % notes)
+    marker = request_marker(root, role)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(marker, "requested %s\n" % timestamp())
+    if in_sandbox():
+        return None
+    return spawn_rotation(root, role, spawn)
 
 
 def close_session_windows(
@@ -236,6 +297,24 @@ def close_session_windows(
     ]
     terminated, killed = (terminate or terminate_processes)(refs)
     return terminated + killed
+
+
+def archive_rotation_letter(root: Path, role: str, mailbox) -> None:
+    """Archive the rotation request letter so the successor does not rotate again."""
+
+    try:
+        letter_id = json.loads(compactions_path(root).read_text(encoding="utf-8")).get(role, {}).get("letter")
+    except (OSError, ValueError, AttributeError):
+        return
+    if letter_id and any(letter.message_id == letter_id for letter in mailbox.open_letters(role)):
+        mailbox.archive(letter_id)
+
+
+def clear_request(root: Path, role: str) -> None:
+    try:
+        request_marker(root, role).unlink()
+    except FileNotFoundError:
+        pass
 
 
 def execute_rotation(
@@ -280,8 +359,10 @@ def execute_rotation(
                         if adapter.active_lock(target) is None:
                             if session_id_for(root, role) != old_session:
                                 emit("role %r was already rotated; nothing to do" % role)
+                                clear_request(root, role)
                                 return 0
                             had_window = window_open_fn(old_session)
+                            archive_rotation_letter(root, role, mailbox)
                             new_session = reset_fn(root, role, log=emit)
                             break
                 except LockUnavailable:
@@ -291,6 +372,7 @@ def execute_rotation(
                     return 5
                 sleep(ROTATE_POLL_SECONDS)
                 waited += ROTATE_POLL_SECONDS
+            clear_request(root, role)
             closed = close_windows_fn(root, old_session)
             if closed:
                 emit("closed the old %r window (pid %s); session %s is kept" % (role, ", ".join(map(str, closed)), old_session))
