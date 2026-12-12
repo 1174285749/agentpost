@@ -218,6 +218,26 @@ def request_rotation(root: Path, role: str, spawn: Callable = subprocess.Popen) 
     return process.pid
 
 
+def close_session_windows(
+    root: Path, session_id: str, runner: Optional[Callable] = None, terminate: Optional[Callable] = None
+) -> List[int]:
+    """Terminate interactive Devin clients still attached to a retired session.
+
+    Only the client process ends; the session itself is kept. Print turns
+    (`-p`) are left alone: rotation already waited for those to finish.
+    """
+
+    from .teardown import default_runner, scan_lane_processes, terminate_processes
+
+    refs = [
+        ref
+        for ref in scan_lane_processes(root, [session_id], runner=runner or default_runner)
+        if ref.kind == "devin" and "-r" in ref.command.split() and not {"-p", "--print"} & set(ref.command.split())
+    ]
+    terminated, killed = (terminate or terminate_processes)(refs)
+    return terminated + killed
+
+
 def execute_rotation(
     root: Path,
     role: str,
@@ -227,6 +247,7 @@ def execute_rotation(
     reset_fn: Optional[Callable] = None,
     window_open_fn: Optional[Callable] = None,
     open_window_fn: Optional[Callable] = None,
+    close_windows_fn: Callable = close_session_windows,
     notify: Callable = queue_notification,
     max_wait: float = ROTATE_MAX_WAIT_SECONDS,
 ) -> int:
@@ -270,10 +291,13 @@ def execute_rotation(
                     return 5
                 sleep(ROTATE_POLL_SECONDS)
                 waited += ROTATE_POLL_SECONDS
+            closed = close_windows_fn(root, old_session)
+            if closed:
+                emit("closed the old %r window (pid %s); session %s is kept" % (role, ", ".join(map(str, closed)), old_session))
             if had_window:
                 cfg = load_team(root).role(role)
                 open_window_fn(write_launcher(root, cfg, new_session))
-                emit("opened a window for the new %r session; the old window can be closed" % role)
+                emit("opened a window for the new %r session" % role)
             if mailbox.has_open(role):
                 notify(mailbox, role)
             return 0

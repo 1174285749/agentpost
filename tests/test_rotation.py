@@ -1,5 +1,6 @@
 import io
 import json
+import subprocess
 
 import pytest
 
@@ -192,7 +193,7 @@ def fake_reset(calls):
 
 def test_execute_rotation_waits_for_idle_session_then_resets_and_reopens_window(team):
     root, work = team
-    resets, sleeps, windows, notified = [], [], [], []
+    resets, sleeps, windows, notified, closed = [], [], [], [], []
     open_mailbox(root).send(to="dev", sender="user", message_type="task", subject="pending", body="x")
 
     rc = execute_rotation(
@@ -204,10 +205,12 @@ def test_execute_rotation_waits_for_idle_session_then_resets_and_reopens_window(
         reset_fn=fake_reset(resets),
         window_open_fn=lambda session: session == "sess-old",
         open_window_fn=windows.append,
+        close_windows_fn=lambda r, session: closed.append(session) or [999],
         notify=lambda mailbox, role: notified.append(role),
     )
 
     assert rc == 0
+    assert closed == ["sess-old"]
     assert len(sleeps) == 2
     assert resets == ["dev"]
     assert session_id_for(root, "dev") == "sess-new"
@@ -228,6 +231,7 @@ def test_execute_rotation_yields_to_running_notifier_and_gives_up_after_max_wait
             reset_fn=fake_reset(resets),
             window_open_fn=lambda session: False,
             open_window_fn=lambda launcher: None,
+            close_windows_fn=lambda r, session: [],
             notify=lambda mailbox, role: None,
             max_wait=30,
         )
@@ -251,3 +255,20 @@ def test_handoff_points_to_notes_and_prompts_teach_parallel_work(team):
     roster = render_roster(loaded)
     assert "## Working style" in roster
     assert WORKING_STYLE[1] in roster
+
+
+def test_close_session_windows_ends_only_interactive_clients_of_that_session(team):
+    root, work = team
+    listing = "\n".join(
+        [
+            "101 devin --process-model=daemon -r sess-old",
+            "102 devin --process-model=daemon -r sess-old -p -- [agentpost automatic notification]",
+            "103 devin --process-model=daemon -r sess-new",
+            "104 vim notes-about-sess-old.md",
+        ]
+    )
+    runner = lambda command, **kwargs: subprocess.CompletedProcess(command, 0, stdout=listing)
+    terminate = lambda refs: ([ref.pid for ref in refs], [])
+    from agentpost.rotation import close_session_windows
+
+    assert close_session_windows(root, "sess-old", runner=runner, terminate=terminate) == [101]

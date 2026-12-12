@@ -131,10 +131,11 @@ turns rotation off), agentpost:
    the old session's turn has ended and no notification is running, then does
    what `reset` does: a fresh session reads the notes plus the generated
    handoff and open letters first;
-3. reopens the role's window for the new session if one was open (close the
-   old window yourself) and re-notifies any open letters.
+3. closes any interactive window still attached to the old session (only the
+   client process ends), reopens the role's window for the new session if one
+   was open, and re-notifies any open letters.
 
-The old session is kept, not deleted. `rotate` refuses to run without notes;
+The old session's history is kept, not deleted. `rotate` refuses to run without notes;
 `reset` remains the manual way to replace a session.
 
 Roles are also told, in their bootstrap message and in `ROLES.md`, to run
