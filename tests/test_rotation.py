@@ -631,7 +631,7 @@ def test_bootstrap_handoff_defers_work_to_letters_instead_of_contradicting_the_r
     assert "Before anything else" not in prompt
 
 
-def test_close_session_windows_ends_only_interactive_clients_of_that_session(team):
+def test_close_session_windows_ends_only_clients_of_that_session(team):
     root, work = team
     listing = "\n".join(
         [
@@ -641,6 +641,23 @@ def test_close_session_windows_ends_only_interactive_clients_of_that_session(tea
             "104 vim notes-about-sess-old.md",
         ]
     )
+    runner = lambda command, **kwargs: subprocess.CompletedProcess(command, 0, stdout=listing)
+    terminate = lambda refs: ([ref.pid for ref in refs], [])
+    from agentpost.rotation import close_session_windows
+
+    assert close_session_windows(root, "sess-old", runner=runner, terminate=terminate) == [101, 102]
+
+
+def test_close_session_windows_catches_print_clients_whose_prompt_mentions_the_root(team):
+    """Regression: production wake prompts quote the lane root and the word
+    'agentpost', which misclassified the print client as an agentpost process —
+    close_session_windows then skipped exactly the client that owns the turn."""
+    root, work = team
+    prompt = (
+        "102 devin --process-model=daemon -r sess-old -p -- [agentpost automatic notification] "
+        "letters in `%s/mailbox/to-dev` (for example with `agentpost --root %s archive 0001`)" % (root, root)
+    )
+    listing = "\n".join(["101 devin --process-model=daemon -r sess-old", prompt])
     runner = lambda command, **kwargs: subprocess.CompletedProcess(command, 0, stdout=listing)
     terminate = lambda refs: ([ref.pid for ref in refs], [])
     from agentpost.rotation import close_session_windows

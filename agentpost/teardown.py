@@ -191,11 +191,15 @@ def scan_lane_processes(
         command = parts[1]
         if pid in excluded:
             continue
-        if root_text in command and ("agentpost" in command or "agentbus" in command):
-            refs.append(ProcessRef(pid, "agentpost", command))
-            continue
+        # devin clients first: a wake prompt quotes the lane root and the word
+        # 'agentpost' verbatim, so checking the root first misclassifies exactly
+        # the print clients that own turns. agentpost's own argv never carries a
+        # session id, so the two checks do not overlap in the other direction.
         if "devin" in command and any(session_id in command for session_id in session_ids if session_id):
             refs.append(ProcessRef(pid, "devin", command))
+            continue
+        if root_text in command and ("agentpost" in command or "agentbus" in command):
+            refs.append(ProcessRef(pid, "agentpost", command))
     return refs
 
 
