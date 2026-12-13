@@ -327,15 +327,19 @@ def test_execute_rotation_waits_for_idle_session_then_resets_and_reopens_window(
     assert notified == ["dev"]
 
 
-def test_execute_rotation_yields_to_running_notifier_and_gives_up_after_max_wait(team):
+def test_execute_rotation_is_not_blocked_by_a_held_notify_lock(team):
+    """Regression: the executor used to wait on the notify lock, which a wedged
+    wake holds for the whole turn — the rotation starved exactly while it was
+    needed most. Notifications already defer to the rotation marker, so the
+    executor must not take that lock at all."""
     root, work = team
-    resets, sleeps = [], []
+    resets = []
     with interprocess_lock(root / "state" / "locks" / "notify-dev.lock"):
         rc = execute_rotation(
             root,
             "dev",
             adapter=FakeAdapter(busy_checks=0),
-            sleep=sleeps.append,
+            sleep=lambda seconds: None,
             log=lambda line: None,
             reset_fn=fake_reset(resets),
             window_open_fn=lambda session: False,
@@ -344,9 +348,8 @@ def test_execute_rotation_yields_to_running_notifier_and_gives_up_after_max_wait
             notify=lambda mailbox, role: None,
             max_wait=30,
         )
-    assert rc == 5
-    assert resets == []
-    assert len(sleeps) == 2
+    assert rc == 0
+    assert resets == ["dev"]
 
 
 def test_execute_rotation_wakes_the_successor_with_a_kickoff_letter_even_when_the_mailbox_is_empty(team):
@@ -381,12 +384,14 @@ def test_execute_rotation_wakes_the_successor_with_a_kickoff_letter_even_when_th
     assert "Archive this letter" in body
 
 
-def test_execute_rotation_force_kills_a_turn_that_stays_busy_past_the_grace(team):
-    """Bug: a session whose turn never ends starves rotation; after a grace the turn is killed."""
+def test_execute_rotation_interrupts_a_turn_once_the_rotation_is_long_pending(team):
+    """Bug: a session whose turn never ends starves rotation; once the rotation
+    has been pending past the interrupt grace the lock holder is terminated."""
     root, work = team
     notes = notes_path(root, "dev")
     notes.parent.mkdir(parents=True, exist_ok=True)
     notes.write_text("goal: finish PR; worktree wt-1\n")
+    _age_request_marker(root, "dev", 2 * 3600)
     resets, terminated, sleeps = [], [], []
 
     class WedgedAdapter:
@@ -422,7 +427,7 @@ def test_execute_rotation_force_kills_a_turn_that_stays_busy_past_the_grace(team
         open_window_fn=lambda launcher: None,
         close_windows_fn=lambda r, session: [],
         notify=lambda mailbox, role: None,
-        force_kill_grace=30,
+        force_interrupt=30,
         terminate_fn=terminate,
     )
 
@@ -432,8 +437,9 @@ def test_execute_rotation_force_kills_a_turn_that_stays_busy_past_the_grace(team
     assert resets == ["dev"]
 
 
-def test_execute_rotation_does_not_kill_without_notes_unless_forced(team):
+def test_execute_rotation_does_not_interrupt_without_notes_unless_forced(team):
     root, work = team
+    _age_request_marker(root, "dev", 2 * 3600)
     terminated = []
 
     class BusyAdapter:
@@ -457,7 +463,7 @@ def test_execute_rotation_does_not_kill_without_notes_unless_forced(team):
         close_windows_fn=lambda r, session: [],
         notify=lambda mailbox, role: None,
         max_wait=45,
-        force_kill_grace=15,
+        force_interrupt=15,
         terminate_fn=lambda refs: terminated.extend(refs) or ([], []),
     )
 
@@ -465,11 +471,12 @@ def test_execute_rotation_does_not_kill_without_notes_unless_forced(team):
     assert terminated == [], "no notes and no forced rotation: the turn must be left alone"
 
 
-def test_execute_rotation_kills_without_notes_once_rotation_was_forced(team):
+def test_execute_rotation_interrupts_without_notes_once_rotation_was_forced(team):
     root, work = team
     # reach threshold + FORCE_AFTER_EXTRA_COMPACTIONS so the rotation is forced even without notes
     for _ in range(4):
         record_compaction(root, payload("sess-old"), notify=lambda m, r: None, rotate=lambda *a, **k: None)
+    _age_request_marker(root, "dev", 2 * 3600)
     assert json.loads(compactions_path(root).read_text())["dev"].get("forced_at")
     resets, terminated = [], []
 
@@ -506,7 +513,7 @@ def test_execute_rotation_kills_without_notes_once_rotation_was_forced(team):
         open_window_fn=lambda launcher: None,
         close_windows_fn=lambda r, session: [],
         notify=lambda mailbox, role: None,
-        force_kill_grace=15,
+        force_interrupt=15,
         terminate_fn=terminate,
     )
 
@@ -516,10 +523,12 @@ def test_execute_rotation_kills_without_notes_once_rotation_was_forced(team):
 
 
 def _age_request_marker(root, role, seconds):
+    import time as _time
+
     marker = request_marker(root, role)
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("requested\n")
-    old = 1000000.0
+    old = _time.time() - seconds
     os.utime(marker, (old, old))
     return marker
 
