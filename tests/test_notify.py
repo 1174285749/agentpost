@@ -304,3 +304,53 @@ def test_notification_is_deferred_while_a_rotation_is_pending(tmp_path):
 
     assert result == 0
     assert calls == []
+
+
+def test_retries_target_the_current_session_after_a_rotation(tmp_path):
+    """A wake that is retried across a rotation must reach the successor, not the retired session."""
+    mailbox = Mailbox(tmp_path)
+    mailbox.init(["alpha"])
+    configure_target(mailbox)
+    mailbox.send("alpha", "tester", "note", "work", "body")
+    calls = []
+
+    def runner(command, **kwargs):
+        calls.append(command)
+        if len(calls) == 1:
+            configure_target(mailbox, session_id="session-2")  # rotation replaces the session mid-flight
+            return completed(0, "Wait for the current turn")
+        return completed(0, "delivered")
+
+    adapter = DevinAdapter(runner=runner, home=tmp_path / "home")
+    result = Notifier(mailbox, adapter=adapter, sleep=lambda seconds: None, log=lambda line: None).notify(
+        "alpha", fast_options()
+    )
+
+    assert result == 0
+    assert len(calls) == 2
+    assert calls[0][calls[0].index("-r") + 1] == "test-session"
+    assert calls[1][calls[1].index("-r") + 1] == "session-2"
+
+
+def test_retries_stop_once_a_rotation_is_requested_mid_flight(tmp_path):
+    """While a rotation is pending, waking the doomed session only prolongs the turn it waits on."""
+    mailbox = Mailbox(tmp_path)
+    mailbox.init(["alpha"])
+    configure_target(mailbox)
+    mailbox.send("alpha", "tester", "note", "work", "body")
+    calls = []
+    marker = mailbox.root / "state" / "rotate-requests" / "alpha"
+
+    def runner(command, **kwargs):
+        calls.append(command)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("requested\n")
+        return completed(0, "Wait for the current turn")
+
+    adapter = DevinAdapter(runner=runner, home=tmp_path / "home")
+    result = Notifier(mailbox, adapter=adapter, sleep=lambda seconds: None, log=lambda line: None).notify(
+        "alpha", fast_options()
+    )
+
+    assert result == 0
+    assert len(calls) == 1, "no further wake attempts once a rotation is queued"

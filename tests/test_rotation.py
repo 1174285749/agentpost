@@ -380,6 +380,140 @@ def test_execute_rotation_wakes_the_successor_with_a_kickoff_letter_even_when_th
     assert "Archive this letter" in body
 
 
+def test_execute_rotation_force_kills_a_turn_that_stays_busy_past_the_grace(team):
+    """Bug: a session whose turn never ends starves rotation; after a grace the turn is killed."""
+    root, work = team
+    notes = notes_path(root, "dev")
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("goal: finish PR; worktree wt-1\n")
+    resets, terminated, sleeps = [], [], []
+
+    class WedgedAdapter:
+        def __init__(self):
+            self.idle = False
+
+        def active_lock(self, target):
+            if self.idle:
+                return None
+
+            class Lock:
+                pid = 777
+                command = "devin --process-model=daemon -r sess-old -p -- notice"
+                path = None
+
+            return Lock()
+
+    adapter = WedgedAdapter()
+
+    def terminate(refs):
+        terminated.extend(refs)
+        adapter.idle = True  # killing the turn releases the session lock
+        return ([ref.pid for ref in refs], [])
+
+    rc = execute_rotation(
+        root,
+        "dev",
+        adapter=adapter,
+        sleep=sleeps.append,
+        log=lambda line: None,
+        reset_fn=fake_reset(resets),
+        window_open_fn=lambda session: False,
+        open_window_fn=lambda launcher: None,
+        close_windows_fn=lambda r, session: [],
+        notify=lambda mailbox, role: None,
+        force_kill_grace=30,
+        terminate_fn=terminate,
+    )
+
+    assert rc == 0
+    assert len(terminated) == 1
+    assert terminated[0].pid == 777
+    assert resets == ["dev"]
+
+
+def test_execute_rotation_does_not_kill_without_notes_unless_forced(team):
+    root, work = team
+    terminated = []
+
+    class BusyAdapter:
+        def active_lock(self, target):
+            class Lock:
+                pid = 777
+                command = "devin -r sess-old -p"
+                path = None
+
+            return Lock()
+
+    rc = execute_rotation(
+        root,
+        "dev",
+        adapter=BusyAdapter(),
+        sleep=lambda seconds: None,
+        log=lambda line: None,
+        reset_fn=fake_reset([]),
+        window_open_fn=lambda session: False,
+        open_window_fn=lambda launcher: None,
+        close_windows_fn=lambda r, session: [],
+        notify=lambda mailbox, role: None,
+        max_wait=45,
+        force_kill_grace=15,
+        terminate_fn=lambda refs: terminated.extend(refs) or ([], []),
+    )
+
+    assert rc == 5
+    assert terminated == [], "no notes and no forced rotation: the turn must be left alone"
+
+
+def test_execute_rotation_kills_without_notes_once_rotation_was_forced(team):
+    root, work = team
+    # reach threshold + FORCE_AFTER_EXTRA_COMPACTIONS so the rotation is forced even without notes
+    for _ in range(4):
+        record_compaction(root, payload("sess-old"), notify=lambda m, r: None, rotate=lambda *a, **k: None)
+    assert json.loads(compactions_path(root).read_text())["dev"].get("forced_at")
+    resets, terminated = [], []
+
+    class WedgedAdapter:
+        def __init__(self):
+            self.idle = False
+
+        def active_lock(self, target):
+            if self.idle:
+                return None
+
+            class Lock:
+                pid = 777
+                command = "devin -r sess-old -p"
+                path = None
+
+            return Lock()
+
+    adapter = WedgedAdapter()
+
+    def terminate(refs):
+        terminated.extend(refs)
+        adapter.idle = True
+        return ([ref.pid for ref in refs], [])
+
+    rc = execute_rotation(
+        root,
+        "dev",
+        adapter=adapter,
+        sleep=lambda seconds: None,
+        log=lambda line: None,
+        reset_fn=fake_reset(resets),
+        window_open_fn=lambda session: False,
+        open_window_fn=lambda launcher: None,
+        close_windows_fn=lambda r, session: [],
+        notify=lambda mailbox, role: None,
+        force_kill_grace=15,
+        terminate_fn=terminate,
+    )
+
+    assert rc == 0
+    assert len(terminated) == 1
+    assert resets == ["dev"]
+
+
 def test_handoff_points_to_notes_and_prompts_teach_parallel_work(team):
     root, work = team
     notes = notes_path(root, "dev")
@@ -425,4 +559,4 @@ def test_close_session_windows_ends_only_interactive_clients_of_that_session(tea
     terminate = lambda refs: ([ref.pid for ref in refs], [])
     from agentpost.rotation import close_session_windows
 
-    assert close_session_windows(root, "sess-old", runner=runner, terminate=terminate) == [101]
+    assert close_session_windows(root, "sess-old", runner=runner, terminate=terminate) == [101, 102]

@@ -148,18 +148,22 @@ starts the executor directly, or leaves it to the watchdog when called from a
 sandbox. The executor waits until the old session's turn has ended, defers
 notifications meanwhile, archives the rotation letter, creates the new session
 (it reads the notes, the compaction summaries, the generated handoff and open
-letters first), closes any interactive window still attached to the old
-session (only the client process ends), reopens the role's window for the new
-session if one was open, and wakes it through a kickoff letter: an instruction
-to read the handoff notes and continue the open work. The letter guarantees
-the wake-up even when no other mail is open, and the watchdog keeps retrying
-until it is archived. The executor's log is `state/rotate.log`. The old
-session's history is kept, not deleted; `reset` remains the manual way to
-replace a session.
+letters first), closes any client still attached to the old session (only the
+client processes end), reopens the role's window for the new session if one
+was open, and wakes it through a kickoff letter: an instruction to read the
+handoff notes and continue the open work. The letter guarantees the wake-up
+even when no other mail is open, and the watchdog keeps retrying until it is
+archived. The executor's log is `state/rotate.log`. The old session's history
+is kept, not deleted; `reset` remains the manual way to replace a session.
 
 Roles are also told to run independent pieces of work in parallel with
 background subagents. Inside a notification turn the turn simply lasts until
-those subagents finish.
+those subagents finish — which can be never, since each completion resumes the
+turn. A turn that outlasts a thirty-minute grace period while a rotation is
+waiting is therefore interrupted: the executor terminates the process holding
+the session lock, provided the handoff notes are ready or the rotation was
+already forced. The interrupted work is not lost — it lives in worktrees,
+commits and the handoff notes the successor starts from.
 
 ## Finishing a team: teardown
 

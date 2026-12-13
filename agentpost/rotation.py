@@ -34,6 +34,9 @@ ROTATE_LOG = "rotate.log"
 ROTATE_POLL_SECONDS = 15.0
 ROTATE_MAX_WAIT_SECONDS = 6 * 3600.0
 FORCE_AFTER_EXTRA_COMPACTIONS = 2
+# a busy turn gets this long to end on its own once rotation is waiting;
+# after that the turn is interrupted so the handoff can happen at all
+FORCE_KILL_GRACE_SECONDS = 30 * 60.0
 
 
 def notes_path(root: Path, role: str) -> Path:
@@ -208,6 +211,27 @@ def kickoff_letter_body(root: Path, role: str) -> str:
             "Do not request another handoff: the move to a fresh session is already complete.",
         ]
     )
+
+
+def rotation_overdue(root: Path, role: str) -> bool:
+    """True when interrupting a busy turn is justified.
+
+    Either the handoff notes are ready (so the successor can continue the work)
+    or the rotation was already forced after the session ignored the handoff
+    letter through FORCE_AFTER_EXTRA_COMPACTIONS further compactions.
+    """
+
+    root = Path(root)
+    try:
+        if notes_path(root, role).read_text(encoding="utf-8").strip():
+            return True
+    except OSError:
+        pass
+    try:
+        entry = json.loads(compactions_path(root).read_text(encoding="utf-8")).get(role, {})
+    except (OSError, ValueError):
+        return False
+    return bool(isinstance(entry, dict) and entry.get("forced_at"))
 
 
 def record_compaction(
@@ -394,10 +418,12 @@ def request_rotation(
 def close_session_windows(
     root: Path, session_id: str, runner: Optional[Callable] = None, terminate: Optional[Callable] = None
 ) -> List[int]:
-    """Terminate interactive Devin clients still attached to a retired session.
+    """Terminate Devin clients still attached to a retired session.
 
-    Only the client process ends; the session itself is kept. Print turns
-    (`-p`) are left alone: rotation already waited for those to finish.
+    Only the client processes end; the session itself is kept. Print-mode
+    (`-p`) clients are included: a forced rotation cannot assume they finished,
+    and any client that keeps working in the retired session would split the
+    role's work across two sessions.
     """
 
     from .teardown import default_runner, scan_lane_processes, terminate_processes
@@ -405,7 +431,7 @@ def close_session_windows(
     refs = [
         ref
         for ref in scan_lane_processes(root, [session_id], runner=runner or default_runner)
-        if ref.kind == "devin" and "-r" in ref.command.split() and not {"-p", "--print"} & set(ref.command.split())
+        if ref.kind == "devin" and "-r" in ref.command.split()
     ]
     terminated, killed = (terminate or terminate_processes)(refs)
     return terminated + killed
@@ -442,12 +468,23 @@ def execute_rotation(
     close_windows_fn: Callable = close_session_windows,
     notify: Callable = queue_notification,
     max_wait: float = ROTATE_MAX_WAIT_SECONDS,
+    force_kill_grace: float = FORCE_KILL_GRACE_SECONDS,
+    terminate_fn: Optional[Callable] = None,
 ) -> int:
-    """Wait for the old session to go idle, then replace it. Idempotent per role."""
+    """Wait for the old session to go idle, then replace it. Idempotent per role.
+
+    A turn that never ends (background subagents and incoming completions keep
+    resuming it) would starve the rotation forever, so once the wait passes
+    force_kill_grace and rotation_overdue justifies it, the process holding the
+    session lock is terminated. The session itself is kept; the successor picks
+    the work up from the handoff notes, worktrees and commits.
+    """
 
     from .lifecycle import reset_role
     from .sessions import open_terminal_window, window_open, write_launcher
+    from .teardown import ProcessRef, terminate_processes
 
+    terminate_fn = terminate_fn or terminate_processes
     reset_fn = reset_fn or reset_role
     window_open_fn = window_open_fn or window_open
     open_window_fn = open_window_fn or open_terminal_window
@@ -469,7 +506,8 @@ def execute_rotation(
                 # holding the notify lock keeps the watchdog from waking the old session again
                 try:
                     with interprocess_lock(locks / ("notify-" + role + ".lock"), blocking=False):
-                        if adapter.active_lock(target) is None:
+                        lock_info = adapter.active_lock(target)
+                        if lock_info is None:
                             if session_id_for(root, role) != old_session:
                                 emit("role %r was already rotated; nothing to do" % role)
                                 clear_request(root, role)
@@ -478,6 +516,13 @@ def execute_rotation(
                             archive_rotation_letter(root, role, mailbox)
                             new_session = reset_fn(root, role, log=emit)
                             break
+                        if waited >= force_kill_grace and rotation_overdue(root, role):
+                            ref = ProcessRef(lock_info.pid, "devin", lock_info.command)
+                            terminate_fn([ref])
+                            emit(
+                                "interrupted the busy %r turn (pid %d) after waiting %.0fs; "
+                                "the handoff notes cover the work it was doing" % (role, lock_info.pid, waited)
+                            )
                 except LockUnavailable:
                     pass
                 if waited >= max_wait:

@@ -115,11 +115,17 @@ class Notifier:
         for process_model in adapter.candidate_process_models(target):
             label = process_model or "default"
             for attempt in range(1, options.max_attempts + 1):
+                if request_marker(self.mailbox.root, role).exists():
+                    self._log("%s is being rotated to a fresh session; stopping retries" % role)
+                    return 0
                 letters = self.mailbox.open_letters(role)
                 if not letters:
                     self._log("to-%s has no open messages; stopping retries" % role)
                     return 0
 
+                # re-read the target every attempt: a rotation in progress may have
+                # replaced the session since this notification started
+                target = self.mailbox.target_for(role)
                 locked = self._wait_for_session_unlock(adapter, target, role, options)
                 if locked is not None:
                     message = "%s session remains locked by pid %d (%s)" % (role, locked.pid, locked.command)
