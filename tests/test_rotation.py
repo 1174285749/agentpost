@@ -78,7 +78,8 @@ def test_converge_compaction_hooks_appends_once_and_keeps_existing_content(team)
     assert data["hooks"]["PostToolUse"] == [
         {"matcher": "", "hooks": [{"type": "command", "command": nudge_command(root)}]}
     ]
-    assert list((config.parent / "backups").iterdir())
+    assert not (config.parent / "backups").exists()
+    assert [path.name for path in (root / "state" / "backups").iterdir() if "config.local" in path.name]
     assert converge_compaction_hooks(root, load_team(root), log=lambda line: None) == []
 
 

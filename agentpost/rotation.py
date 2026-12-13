@@ -148,7 +148,8 @@ def converge_compaction_hooks(root: Path, team: Team, dry_run: bool = False, log
             entries.append({"matcher": "", "hooks": [{"type": "command", "command": command}]})
         config_path.parent.mkdir(parents=True, exist_ok=True)
         if config_path.exists():
-            backup_file(config_path, config_path.parent / "backups")
+            # kept in the team root: a role's cwd may be a git worktree that must stay clean
+            backup_file(config_path, root / "state" / "backups")
         atomic_write_text(config_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     return actions
 
