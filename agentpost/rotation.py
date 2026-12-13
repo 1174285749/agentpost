@@ -412,9 +412,9 @@ def rotation_stop_reason(
     if age < grace or not rotation_overdue(root, role):
         return None
     return (
-        "agentpost rotation of role %r is %.0f minutes overdue: the handoff notes cover the work, "
-        "a fresh session continues it, and this turn was ended deliberately at a tool boundary. "
-        "Do not resume or retry what you were doing." % (role, age / 60.0)
+        "agentpost rotation of role %r is %.0f minutes overdue: the handoff notes and compaction "
+        "summaries cover the work, a fresh session continues it, and this turn was ended "
+        "deliberately at a tool boundary. Do not resume or retry what you were doing." % (role, age / 60.0)
     )
 
 
