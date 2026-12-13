@@ -1,3 +1,3 @@
 """agentpost: filesystem mailboxes for persistent agent sessions."""
 
-__version__ = "0.5.6"
+__version__ = "0.5.7"
