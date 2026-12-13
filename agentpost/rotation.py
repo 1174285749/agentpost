@@ -28,6 +28,8 @@ LogFn = Callable[[str], None]
 COMPACTIONS_FILE = "compactions.json"
 HOOK_CONFIG = Path(".devin") / "config.local.json"
 HOOK_EVENT = "PostCompaction"
+NUDGE_EVENT = "PostToolUse"
+NUDGE_INTERVAL_SECONDS = 600.0
 ROTATE_LOG = "rotate.log"
 ROTATE_POLL_SECONDS = 15.0
 ROTATE_MAX_WAIT_SECONDS = 6 * 3600.0
@@ -65,6 +67,23 @@ def hook_command(root: Path) -> str:
     return "%s --root %s compacted" % (agentpost_command(), shlex.quote(str(root)))
 
 
+def due_dir(root: Path) -> Path:
+    return Path(root) / "state" / "rotate-due"
+
+
+def nudge_command(root: Path) -> str:
+    """PostToolUse hook: a shell glob test, so agentpost only starts while a handoff is due."""
+
+    from .lifecycle import agentpost_command
+
+    script = 'for f in %s/*; do [ -e "$f" ] && exec %s --root %s nudge; break; done; exit 0' % (
+        shlex.quote(str(due_dir(root))),
+        agentpost_command(),
+        shlex.quote(str(root)),
+    )
+    return "sh -c " + shlex.quote(script)
+
+
 def _has_command(entries: object, command: str) -> bool:
     if not isinstance(entries, list):
         return False
@@ -76,15 +95,17 @@ def _has_command(entries: object, command: str) -> bool:
 
 
 def converge_compaction_hooks(root: Path, team: Team, dry_run: bool = False, log: LogFn = print) -> List[str]:
-    """Register the PostCompaction hook in each rotating role's workspace.
+    """Register the rotation hooks in each rotating role's workspace.
 
-    The hook lives in `<cwd>/.devin/config.local.json` (the local, untracked
-    override). Entries are only ever appended; everything else is left alone.
-    Roles sharing a working directory share one entry per team root.
+    PostCompaction counts compactions; PostToolUse reminds a session in the
+    middle of a long turn that its handoff is due. The hooks live in
+    `<cwd>/.devin/config.local.json` (the local, untracked override). Entries
+    are only ever appended; everything else is left alone. Roles sharing a
+    working directory share one entry per team root.
     """
 
     root = Path(root).expanduser().resolve()
-    command = hook_command(root)
+    wanted = ((HOOK_EVENT, hook_command(root)), (NUDGE_EVENT, nudge_command(root)))
     actions: List[str] = []
     seen = set()
     for name in team.role_names():
@@ -101,20 +122,30 @@ def converge_compaction_hooks(root: Path, team: Team, dry_run: bool = False, log
                 if not isinstance(data, dict):
                     raise ValueError("config must be a JSON object")
             except ValueError as exc:
-                log("warning: cannot add the compaction hook to %s (%s); automatic rotation is off for role %r"
+                log("warning: cannot add the rotation hooks to %s (%s); automatic rotation is off for role %r"
                     % (config_path, exc, name))
                 continue
         hooks = data.setdefault("hooks", {})
-        entries = hooks.setdefault(HOOK_EVENT, []) if isinstance(hooks, dict) else None
-        if not isinstance(entries, list):
+        if not isinstance(hooks, dict):
             log("warning: %s has an unexpected 'hooks' shape; automatic rotation is off for role %r" % (config_path, name))
             continue
-        if _has_command(entries, command):
+        missing = []
+        for event, command in wanted:
+            entries = hooks.setdefault(event, [])
+            if not isinstance(entries, list):
+                log("warning: %s has an unexpected 'hooks.%s' shape; add it by hand" % (config_path, event))
+                continue
+            if not _has_command(entries, command):
+                missing.append((entries, event, command))
+        if not missing:
             continue
-        actions.append("register compaction hook in %s (role %r)" % (config_path, name))
+        actions.append(
+            "register %s hook(s) in %s (role %r)" % (", ".join(event for _, event, _ in missing), config_path, name)
+        )
         if dry_run:
             continue
-        entries.append({"matcher": "", "hooks": [{"type": "command", "command": command}]})
+        for entries, _event, command in missing:
+            entries.append({"matcher": "", "hooks": [{"type": "command", "command": command}]})
         config_path.parent.mkdir(parents=True, exist_ok=True)
         if config_path.exists():
             backup_file(config_path, config_path.parent / "backups")
@@ -161,13 +192,15 @@ def rotation_letter_body(root: Path, role: str, count: int) -> str:
 
 def record_compaction(
     root: Path, payload: str, notify: Callable = queue_notification, rotate: Optional[Callable] = None
-) -> Optional[str]:
+) -> None:
     """Count one compaction for the session in the hook payload.
 
     Saves the compaction summary for a successor, asks the role to rotate at
     the threshold, and forces rotation if it is still compacting
-    FORCE_AFTER_EXTRA_COMPACTIONS times later. Returns text to inject into the
-    compacted session's context, or None. Foreign sessions are ignored.
+    FORCE_AFTER_EXTRA_COMPACTIONS times later. While a handoff is due, a
+    marker in state/rotate-due/ lets the PostToolUse hook remind the session
+    mid-turn (PostCompaction output does not reach the context). Foreign
+    sessions are ignored.
     """
 
     root = Path(root).expanduser().resolve()
@@ -222,17 +255,76 @@ def record_compaction(
             entry["forced_at"] = timestamp()
         counts[role] = entry
         atomic_write_text(path, json.dumps(counts, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
-    if not due:
-        return None
-    if entry.get("forced_at"):
+        if due:
+            marker = due_dir(root) / role
+            previous = _read_json(marker)
+            if previous.get("session_id") != session_id:
+                previous = {}
+            previous.update({"session_id": session_id, "count": entry["count"], "letter": entry["letter"]})
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(marker, json.dumps(previous, sort_keys=True) + "\n")
+
+
+def _read_json(path: Path) -> Dict[str, object]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def nudge_text(root: Path, role: str, due: Dict[str, object]) -> str:
+    from .lifecycle import agentpost_command
+
+    if request_marker(root, role).exists():
         return (
-            "[agentpost] This session has been compacted %d times and will be replaced by a fresh session when "
-            "the current turn ends. Update your handoff notes now and do not start new work." % entry["count"]
+            "[agentpost] This role's move to a fresh session is queued and starts as soon as this turn ends. "
+            "Stop now: do not start new work and do not wait for background commands or subagents unless "
+            "unavoidable. Make sure %s is current, give a short final answer and end the turn."
+            % notes_path(root, role)
         )
     return (
-        "[agentpost] This session has been compacted %d times. Letter %s in your inbox asks you to write "
-        "handoff notes and rotate to a fresh session. Do it at the next safe point." % (entry["count"], entry["letter"])
+        "[agentpost] This session has been context-compacted %s times and must hand off to a fresh session "
+        "(letter %s in your inbox has the details). At the next safe point: update %s, archive letter %s, "
+        "run `%s --root %s rotate %s`, then end the turn without starting new work."
+        % (
+            due.get("count"),
+            due.get("letter"),
+            notes_path(root, role),
+            due.get("letter"),
+            agentpost_command(),
+            shlex.quote(str(root)),
+            role,
+        )
     )
+
+
+def nudge(root: Path, payload: str, now: Callable[[], float] = time.time) -> Optional[str]:
+    """PostToolUse hook: remind a session mid-turn that its handoff is due.
+
+    Returns text to inject, at most once per NUDGE_INTERVAL_SECONDS per role.
+    """
+
+    root = Path(root).expanduser().resolve()
+    try:
+        data = json.loads(payload or "{}")
+    except ValueError:
+        return None
+    session_id = clean_scalar(data.get("session_id", "")) if isinstance(data, dict) else ""
+    role = role_for_session(root, session_id) if session_id else None
+    if role is None:
+        return None
+    marker = due_dir(root) / role
+    with interprocess_lock(root / "state" / "locks" / "compactions.lock"):
+        due = _read_json(marker)
+        if due.get("session_id") != session_id:
+            return None
+        last = float(due.get("last_nudge", 0) or 0)
+        if now() - last < NUDGE_INTERVAL_SECONDS:
+            return None
+        due["last_nudge"] = now()
+        atomic_write_text(marker, json.dumps(due, sort_keys=True) + "\n")
+    return nudge_text(root, role, due)
 
 
 def spawn_rotation(root: Path, role: str, spawn: Callable = subprocess.Popen) -> int:
@@ -311,10 +403,11 @@ def archive_rotation_letter(root: Path, role: str, mailbox) -> None:
 
 
 def clear_request(root: Path, role: str) -> None:
-    try:
-        request_marker(root, role).unlink()
-    except FileNotFoundError:
-        pass
+    for path in (request_marker(root, role), due_dir(root) / role):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def execute_rotation(

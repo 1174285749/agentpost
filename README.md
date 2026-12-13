@@ -131,9 +131,14 @@ and keeps the handoff cheap enough to do at any time:
   `state/handoff/<role>-compactions.md`.
 - **At the threshold the role is asked to rotate.** When a session reaches
   `rotate_after_compactions` (default 2; per role or in `defaults`; `0` turns
-  rotation off), the role gets a letter, and the same request is injected into
-  the compacted context: reach a safe point, bring the notes up to date,
-  archive the letter and run `agentpost rotate <role>`. A sandboxed role whose
+  rotation off), the role gets a letter: reach a safe point, bring the notes
+  up to date, archive the letter and run `agentpost rotate <role>`. Letters
+  are only read between turns, so a `PostToolUse` hook (`agentpost nudge`)
+  also injects the request into a long-running turn, at most every ten
+  minutes; once rotation is queued the reminder says to end the turn now.
+  Without a pending handoff the hook is a shell glob test and never starts
+  agentpost. Hooks are read when a turn starts, so a turn already running
+  when `up` adds them does not see them. A sandboxed role whose
   shell may not write the team root creates `state/rotate-requests/<role>`
   with its file tool instead.
 - **Two compactions later it is rotated anyway**, using whatever notes exist.
@@ -271,6 +276,7 @@ myteam/
     handoff/<role>-compactions.md  # compaction summaries of the current session
     compactions.json      # compaction count per role session
     rotate-requests/<role>  # pending rotation, picked up by the watchdog
+    rotate-due/<role>     # handoff due: drives the mid-turn reminder
     rotate.log            # rotation executor log
 ```
 

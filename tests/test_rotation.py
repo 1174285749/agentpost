@@ -15,6 +15,9 @@ from agentpost.rotation import (
     hook_command,
     notes_path,
     pending_rotations,
+    due_dir,
+    nudge,
+    nudge_command,
     record_compaction,
     request_marker,
     request_rotation,
@@ -72,6 +75,9 @@ def test_converge_compaction_hooks_appends_once_and_keeps_existing_content(team)
     assert data["hooks"]["PostCompaction"] == [
         {"matcher": "", "hooks": [{"type": "command", "command": hook_command(root)}]}
     ]
+    assert data["hooks"]["PostToolUse"] == [
+        {"matcher": "", "hooks": [{"type": "command", "command": nudge_command(root)}]}
+    ]
     assert list((config.parent / "backups").iterdir())
     assert converge_compaction_hooks(root, load_team(root), log=lambda line: None) == []
 
@@ -101,8 +107,9 @@ def test_record_compaction_requests_rotation_once_at_threshold(team):
     notify = lambda mailbox, role: notified.append(role)
     rotate = lambda root, role, require_notes: rotated.append((role, require_notes))
 
-    assert record_compaction(root, payload("sess-old"), notify=notify, rotate=rotate) is None
-    context = record_compaction(root, payload("sess-old"), notify=notify, rotate=rotate)
+    record_compaction(root, payload("sess-old"), notify=notify, rotate=rotate)
+    assert not (due_dir(root) / "dev").exists()
+    record_compaction(root, payload("sess-old"), notify=notify, rotate=rotate)
 
     letters = open_mailbox(root).open_letters("dev")
     assert len(letters) == 1
@@ -111,10 +118,11 @@ def test_record_compaction_requests_rotation_once_at_threshold(team):
     assert str(notes_path(root, "dev")) in body
     assert "rotate dev" in body
     assert str(request_marker(root, "dev")) in body
-    assert letters[0].message_id in context
     assert notified == ["dev"]
+    due = json.loads((due_dir(root) / "dev").read_text())
+    assert due == {"session_id": "sess-old", "count": 2, "letter": letters[0].message_id}
 
-    assert "Letter" in record_compaction(root, payload("sess-old"), notify=notify, rotate=rotate)
+    record_compaction(root, payload("sess-old"), notify=notify, rotate=rotate)
     assert len(open_mailbox(root).open_letters("dev")) == 1
     assert notified == ["dev"]
     assert rotated == []
@@ -128,13 +136,47 @@ def test_record_compaction_forces_rotation_once_after_two_more_compactions(team)
     for _ in range(3):
         record_compaction(root, payload("sess-old"), notify=lambda m, r: None, rotate=rotate)
     assert rotated == []
-
-    context = record_compaction(root, payload("sess-old"), notify=lambda m, r: None, rotate=rotate)
-    assert rotated == [("dev", False)]
-    assert "will be replaced" in context
-
     record_compaction(root, payload("sess-old"), notify=lambda m, r: None, rotate=rotate)
     assert rotated == [("dev", False)]
+    record_compaction(root, payload("sess-old"), notify=lambda m, r: None, rotate=rotate)
+    assert rotated == [("dev", False)]
+
+
+def test_nudge_reminds_the_due_session_mid_turn_at_most_every_ten_minutes(team):
+    root, work = team
+    clock = [1000.0]
+    now = lambda: clock[0]
+    assert nudge(root, payload("sess-old"), now=now) is None  # nothing due yet
+    for _ in range(2):
+        record_compaction(root, payload("sess-old"), notify=lambda m, r: None)
+
+    first = nudge(root, payload("sess-old"), now=now)
+    assert "must hand off" in first and "rotate dev" in first
+    assert nudge(root, payload("sess-qa"), now=now) is None
+    assert nudge(root, payload("someone-else"), now=now) is None
+    clock[0] += 300
+    assert nudge(root, payload("sess-old"), now=now) is None
+
+    request_marker(root, "dev").parent.mkdir(parents=True, exist_ok=True)
+    request_marker(root, "dev").write_text("requested\n")
+    clock[0] += 301
+    queued = nudge(root, payload("sess-old"), now=now)
+    assert "queued" in queued and "end the turn" in queued
+
+
+def test_nudge_hook_only_starts_agentpost_while_a_handoff_is_due(team):
+    root, work = team
+    command = nudge_command(root)
+    hook_input = payload("sess-old")
+    quiet = subprocess.run(command, shell=True, input=hook_input, capture_output=True, text=True)
+    assert quiet.returncode == 0 and quiet.stdout == ""
+
+    for _ in range(2):
+        record_compaction(root, payload("sess-old"), notify=lambda m, r: None)
+    script = command.replace(command.split(" --root ")[0].split("exec ")[-1], "echo")
+    fired = subprocess.run(script, shell=True, input=hook_input, capture_output=True, text=True)
+    assert fired.returncode == 0
+    assert "nudge" in fired.stdout
 
 
 def test_record_compaction_saves_summaries_per_session(team):
@@ -170,16 +212,18 @@ def test_record_compaction_restarts_count_for_a_new_session_and_honours_disabled
     assert open_mailbox(root).open_letters("qa") == []
 
 
-def test_cli_compacted_prints_hook_output_and_never_fails(team, monkeypatch, capsys):
+def test_cli_hooks_print_only_nudges_and_never_fail(team, monkeypatch, capsys):
     root, work = team
-    record_compaction(root, payload("sess-old"), notify=lambda m, r: None)
     monkeypatch.setattr("agentpost.rotation.queue_notification", lambda m, r: None)
+    for _ in range(2):
+        monkeypatch.setattr("sys.stdin", io.StringIO(payload("sess-old")))
+        assert main(["--root", str(root), "compacted"]) == 0
+    assert capsys.readouterr().out == ""
+
     monkeypatch.setattr("sys.stdin", io.StringIO(payload("sess-old")))
-
-    assert main(["--root", str(root), "compacted"]) == 0
-
+    assert main(["--root", str(root), "nudge"]) == 0
     out = json.loads(capsys.readouterr().out)
-    assert out["hookSpecificOutput"]["hookEventName"] == "PostCompaction"
+    assert out["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
     assert "compacted 2 times" in out["hookSpecificOutput"]["additionalContext"]
 
     monkeypatch.setattr("sys.stdin", io.StringIO(payload("sess-old")))
@@ -270,6 +314,7 @@ def test_execute_rotation_waits_for_idle_session_then_resets_and_reopens_window(
     assert rc == 0
     assert closed == ["sess-old"]
     assert pending_rotations(root) == []
+    assert not (due_dir(root) / "dev").exists()
     still_open = [letter.message_id for letter in open_mailbox(root).open_letters("dev")]
     assert rotation_letter not in still_open
     assert len(still_open) == 1

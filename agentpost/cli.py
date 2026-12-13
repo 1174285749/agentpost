@@ -166,6 +166,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_root_argument(compacted, suppress_default=True)
     compacted.set_defaults(func=cmd_compacted)
 
+    nudge = subparsers.add_parser("nudge", help="PostToolUse hook entry point: mid-turn handoff reminder (reads stdin)")
+    add_root_argument(nudge, suppress_default=True)
+    nudge.set_defaults(func=cmd_nudge)
+
     role = subparsers.add_parser("role", help="maintain team.json roles")
     role_sub = role.add_subparsers(dest="role_command", required=True)
 
@@ -457,12 +461,20 @@ def cmd_rotate(args: argparse.Namespace) -> int:
 
 def cmd_compacted(args: argparse.Namespace) -> int:
     try:
-        context = rotation.record_compaction(resolve_root(args.root), sys.stdin.read())
+        rotation.record_compaction(resolve_root(args.root), sys.stdin.read())
     except Exception as exc:  # a hook must never disturb the session it runs in
         print("agentpost compacted: %s" % exc, file=sys.stderr)
+    return 0
+
+
+def cmd_nudge(args: argparse.Namespace) -> int:
+    try:
+        context = rotation.nudge(resolve_root(args.root), sys.stdin.read())
+    except Exception as exc:  # a hook must never disturb the session it runs in
+        print("agentpost nudge: %s" % exc, file=sys.stderr)
         return 0
     if context:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": rotation.HOOK_EVENT, "additionalContext": context}}))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": rotation.NUDGE_EVENT, "additionalContext": context}}))
     return 0
 
 
