@@ -64,6 +64,11 @@ def watch(
         return process
 
     while True:
+        if not mailbox.root.exists():
+            # a watchdog for a deleted lane has nothing to do; spinning on the
+            # scan errors would leak the process forever (test lanes included)
+            emit("[%s] watchdog root %s is gone; exiting" % (timestamp(), mailbox.root))
+            return
         for process in list(children):
             if process.poll() is not None:
                 children.remove(process)

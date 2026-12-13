@@ -70,3 +70,20 @@ def test_cli_send_queues_notification_using_devin_stub(tmp_path, monkeypatch):
     invocation = output.read_text()
     assert "-r test-session" in invocation
     assert "agentpost automatic notification" in invocation
+
+
+def test_watch_exits_when_the_root_disappears(tmp_path):
+    """A watchdog for a deleted lane (or a reaped pytest tmp dir) must not spin forever."""
+    import shutil
+
+    from agentpost.watchdog import watch
+
+    root = tmp_path / "lane"
+    mailbox = Mailbox(root)
+    mailbox.init(["alpha"])
+    shutil.rmtree(root)
+
+    lines = []
+    watch(mailbox, interval=0.01, log=lines.append, sleep=lambda seconds: None)
+
+    assert any("gone" in line for line in lines)
