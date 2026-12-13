@@ -37,6 +37,9 @@ FORCE_AFTER_EXTRA_COMPACTIONS = 2
 # a busy turn gets this long to end on its own once rotation is waiting;
 # after that the turn is interrupted so the handoff can happen at all
 FORCE_KILL_GRACE_SECONDS = 30 * 60.0
+# same grace, measured from the rotation request, before the PostToolUse hook
+# ends the turn itself with a Claude-format continue:false output
+FORCE_STOP_GRACE_SECONDS = 30 * 60.0
 
 
 def notes_path(root: Path, role: str) -> Path:
@@ -369,6 +372,50 @@ def nudge(root: Path, payload: str, now: Callable[[], float] = time.time) -> Opt
         due["last_nudge"] = now()
         atomic_write_text(marker, json.dumps(due, sort_keys=True) + "\n")
     return nudge_text(root, role, due)
+
+
+def rotation_stop_reason(
+    root: Path, payload: str, now: Callable[[], float] = time.time, grace: float = FORCE_STOP_GRACE_SECONDS
+) -> Optional[str]:
+    """Reason to end the turn at the next tool boundary, or None.
+
+    Killing a print-mode client does not stop a daemon-hosted turn (the agent
+    loop lives in the shared daemon, not in the client), so the only reliable
+    way to end a wedged turn is in-band: the PostToolUse hook answers with a
+    Claude-format continue:false once the rotation has been waiting longer
+    than the grace and interrupting is justified (rotation_overdue). Unlike
+    the text nudge this is not throttled: every tool use after the deadline
+    must try to end the turn.
+    """
+
+    root = Path(root).expanduser().resolve()
+    try:
+        data = json.loads(payload or "{}")
+    except ValueError:
+        return None
+    session_id = clean_scalar(data.get("session_id", "")) if isinstance(data, dict) else ""
+    role = role_for_session(root, session_id) if session_id else None
+    if role is None:
+        return None
+    # only the session the handoff is due for may be stopped. The PostToolUse
+    # hook shell wrapper only runs agentpost while a due marker exists, and the
+    # marker names the due session; requiring an exact match also keeps the
+    # successor's bootstrap turn from cancelling itself while the rotation
+    # request is still up.
+    due = _read_json(due_dir(root) / role)
+    if due.get("session_id") != session_id:
+        return None
+    try:
+        age = now() - request_marker(root, role).stat().st_mtime
+    except OSError:
+        return None
+    if age < grace or not rotation_overdue(root, role):
+        return None
+    return (
+        "agentpost rotation of role %r is %.0f minutes overdue: the handoff notes cover the work, "
+        "a fresh session continues it, and this turn was ended deliberately at a tool boundary. "
+        "Do not resume or retry what you were doing." % (role, age / 60.0)
+    )
 
 
 def spawn_rotation(root: Path, role: str, spawn: Callable = subprocess.Popen) -> int:

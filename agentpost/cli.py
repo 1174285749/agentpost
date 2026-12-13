@@ -469,11 +469,16 @@ def cmd_compacted(args: argparse.Namespace) -> int:
 
 def cmd_nudge(args: argparse.Namespace) -> int:
     try:
-        context = rotation.nudge(resolve_root(args.root), sys.stdin.read())
+        root = resolve_root(args.root)
+        payload = sys.stdin.read()
+        stop = rotation.rotation_stop_reason(root, payload)
+        context = None if stop else rotation.nudge(root, payload)
     except Exception as exc:  # a hook must never disturb the session it runs in
         print("agentpost nudge: %s" % exc, file=sys.stderr)
         return 0
-    if context:
+    if stop:
+        print(json.dumps({"continue": False, "stopReason": stop}))
+    elif context:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": rotation.NUDGE_EVENT, "additionalContext": context}}))
     return 0
 

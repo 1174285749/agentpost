@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 
 import pytest
@@ -512,6 +513,82 @@ def test_execute_rotation_kills_without_notes_once_rotation_was_forced(team):
     assert rc == 0
     assert len(terminated) == 1
     assert resets == ["dev"]
+
+
+def _age_request_marker(root, role, seconds):
+    marker = request_marker(root, role)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("requested\n")
+    old = 1000000.0
+    os.utime(marker, (old, old))
+    return marker
+
+
+def test_rotation_stop_reason_requires_an_old_enough_request_and_overdue_rotation(team):
+    root, work = team
+    from agentpost.rotation import rotation_stop_reason
+
+    assert rotation_stop_reason(root, payload("sess-old")) is None  # no request marker: cooperative phase
+
+    for _ in range(2):  # cross the threshold: creates the due marker naming the due session
+        record_compaction(root, payload("sess-old"), notify=lambda m, r: None)
+    notes = notes_path(root, "dev")
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("goal: finish PR\n")
+    marker = request_marker(root, "dev")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("requested\n")
+    # fresh marker: inside the grace period the session gets its chance to end the turn itself
+    assert rotation_stop_reason(root, payload("sess-old")) is None
+
+    import time as _time
+    old_mtime = _time.time() - 31 * 60
+    os.utime(marker, (old_mtime, old_mtime))
+    reason = rotation_stop_reason(root, payload("sess-old"))
+    assert reason is not None and "rotation" in reason.lower()
+    assert rotation_stop_reason(root, payload("sess-qa")) is None
+    assert rotation_stop_reason(root, payload("someone-else")) is None
+
+    # once a successor session carries the role, its hooks must not cancel its own bootstrap
+    record_session(root, "dev", "sess-new", retired="sess-old")
+    assert rotation_stop_reason(root, payload("sess-new")) is None
+    assert rotation_stop_reason(root, payload("sess-old")) is None,         "the retired session no longer maps to the role; the due marker still points at it but role_for_session misses"
+
+
+def test_rotation_stop_reason_needs_notes_unless_rotation_was_forced(team):
+    root, work = team
+    import time as _time
+    from agentpost.rotation import rotation_stop_reason
+
+    _age_request_marker(root, "dev", 31 * 60)
+    assert rotation_stop_reason(root, payload("sess-old")) is None, "no notes, not forced: interrupting loses the work"
+
+    for _ in range(4):
+        record_compaction(root, payload("sess-old"), notify=lambda m, r: None, rotate=lambda *a, **k: None)
+    assert json.loads(compactions_path(root).read_text())["dev"].get("forced_at")
+    assert rotation_stop_reason(root, payload("sess-old")) is not None
+
+
+def test_cli_nudge_prints_claude_format_stop_when_rotation_is_overdue(team, monkeypatch, capsys):
+    root, work = team
+    import time as _time
+    monkeypatch.setattr("agentpost.rotation.queue_notification", lambda m, r: None)
+    for _ in range(2):  # cross the threshold so the due marker names the session
+        record_compaction(root, payload("sess-old"), notify=lambda m, r: None)
+    notes = notes_path(root, "dev")
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("goal: finish PR\n")
+    marker = request_marker(root, "dev")
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("requested\n")
+    old_mtime = _time.time() - 31 * 60
+    os.utime(marker, (old_mtime, old_mtime))
+
+    monkeypatch.setattr("sys.stdin", io.StringIO(payload("sess-old")))
+    assert main(["--root", str(root), "nudge"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["continue"] is False
+    assert "rotation" in out["stopReason"].lower()
 
 
 def test_handoff_points_to_notes_and_prompts_teach_parallel_work(team):

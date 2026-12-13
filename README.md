@@ -159,11 +159,19 @@ is kept, not deleted; `reset` remains the manual way to replace a session.
 Roles are also told to run independent pieces of work in parallel with
 background subagents. Inside a notification turn the turn simply lasts until
 those subagents finish — which can be never, since each completion resumes the
-turn. A turn that outlasts a thirty-minute grace period while a rotation is
-waiting is therefore interrupted: the executor terminates the process holding
-the session lock, provided the handoff notes are ready or the rotation was
-already forced. The interrupted work is not lost — it lives in worktrees,
-commits and the handoff notes the successor starts from.
+turn. Such a turn has to be ended from the inside: the agent loop of a
+daemon-model session lives in the shared daemon, so killing the print-mode
+client does not stop it (the turn runs on, detached, and would keep working in
+the retired session). Instead, once the rotation request is thirty minutes old
+and interrupting is justified — the handoff notes are ready, or the rotation
+was already forced — the `PostToolUse` hook answers with a Claude-format
+`continue: false`, which cancels the turn at the next tool boundary; running
+subagents park with their state intact. The interrupted work is not lost: it
+lives in worktrees, commits and the handoff notes the successor starts from.
+As a fallback for sessions whose turn runs inside the client itself, the
+executor also terminates the process holding the session lock once the same
+grace expires. A turn wedged inside a single never-ending tool call cannot be
+reached by either mechanism and is abandoned after six hours.
 
 ## Finishing a team: teardown
 
