@@ -2,7 +2,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from agentpost.adapters import DevinAdapter, LockInfo
+from agentpost.adapters import DevinAdapter, LockInfo, lock_represents_turn
 from agentpost.mailbox import Mailbox, interprocess_lock
 from agentpost.notify import Notifier, NotifyOptions, child_environment, notification_prompt
 
@@ -74,9 +74,9 @@ def test_zero_exit_with_busy_output_is_failure_and_is_retried(tmp_path):
     assert len(calls) == 2
 
 
-def test_wake_clients_run_in_process_so_their_lock_is_the_turn(tmp_path):
-    """In-process is deliberate: the lock then names the process whose life is
-    the turn, which is what rotation's idle detection and interrupt rely on."""
+def test_wake_clients_join_the_shared_daemon_so_windows_do_not_block_them(tmp_path):
+    """Regression: in-process wake-ups cannot join a session whose interactive
+    window is already hosted by the shared daemon, so delivery deadlocks."""
     mailbox = Mailbox(tmp_path)
     mailbox.init(["alpha"])
     configure_target(mailbox, process_model="")
@@ -94,8 +94,8 @@ def test_wake_clients_run_in_process_so_their_lock_is_the_turn(tmp_path):
 
     assert result == 0
     assert len(commands) == 1
-    assert "--process-model=in-process" in commands[0]
-    assert "daemon" not in " ".join(commands[0])
+    assert "--process-model=daemon" in commands[0]
+    assert "--process-model=in-process" not in commands[0]
 
 
 def test_open_letters_are_rescanned_during_retries(tmp_path):
@@ -177,6 +177,30 @@ def test_session_lock_requires_live_process_to_hold_lock_file(tmp_path):
     assert locked.pid == 123
 
 
+def test_active_lock_records_the_print_mode_parent_command(tmp_path):
+    home = tmp_path / "home"
+    lock_dir = home / ".local" / "share" / "devin" / "cli" / "session_locks"
+    lock_dir.mkdir(parents=True)
+    lock_path = lock_dir / "test-session.lock"
+    lock_path.write_text("200\n", encoding="utf-8")
+
+    def runner(command, **kwargs):
+        if command[:4] == ["ps", "-p", "200", "-o"]:
+            return completed(0, " 100 /Users/me/.local/bin/devin acp --process-model=in-process\n")
+        if command[:4] == ["ps", "-p", "100", "-o"]:
+            return completed(0, "devin --process-model=in-process -r test-session -p -- wake\n")
+        if command[0] == "lsof":
+            return completed(0, str(lock_path) + "\n")
+        raise AssertionError(command)
+
+    adapter = DevinAdapter(runner=runner, home=home)
+    locked = adapter.active_lock({"session_id": "test-session"})
+    assert locked is not None
+    assert locked.parent_pid == 100
+    assert " -p " in locked.parent_command
+    assert lock_represents_turn(locked) is True
+
+
 def test_daemon_host_lock_file_is_not_an_in_process_lock(tmp_path):
     home = tmp_path / "home"
     lock_dir = home / ".local" / "share" / "devin" / "cli" / "session_locks"
@@ -190,6 +214,131 @@ def test_daemon_host_lock_file_is_not_an_in_process_lock(tmp_path):
 
     adapter = DevinAdapter(runner=runner, home=home)
     assert adapter.active_lock({"session_id": "test-session"}) is None
+
+
+def test_daemon_session_activity_reports_working(tmp_path):
+    adapter = DevinAdapter(home=tmp_path / "home")
+    adapter._probe_daemon_session = lambda target: {
+        "error": "",
+        "found": True,
+        "status": {"held": True, "state": "working"},
+    }
+
+    activity = adapter.session_activity({"session_id": "test-session", "cwd": str(tmp_path)})
+    assert activity.state == "working"
+
+
+def test_daemon_session_activity_treats_unheld_state_as_idle(tmp_path):
+    adapter = DevinAdapter(home=tmp_path / "home")
+    adapter._probe_daemon_session = lambda target: {
+        "error": "",
+        "found": True,
+        "status": {"held": False, "state": "working"},
+    }
+
+    activity = adapter.session_activity({"session_id": "test-session", "cwd": str(tmp_path)})
+    assert activity.state == "idle"
+
+
+def test_daemon_session_activity_is_unknown_when_the_probe_fails(tmp_path):
+    adapter = DevinAdapter(home=tmp_path / "home")
+    adapter._probe_daemon_session = lambda target: {
+        "error": "boom",
+        "found": False,
+        "status": {},
+    }
+
+    activity = adapter.session_activity({"session_id": "test-session", "cwd": str(tmp_path)})
+    assert activity.state == "unknown"
+
+
+def test_missing_daemon_turn_state_is_unknown_when_the_daemon_holds_the_session(tmp_path):
+    home = tmp_path / "home"
+    lock_dir = home / ".local" / "share" / "devin" / "cli" / "session_locks"
+    lock_dir.mkdir(parents=True)
+    lock_path = lock_dir / "test-session.lock"
+    lock_path.write_text("123\n", encoding="utf-8")
+
+    def runner(command, **kwargs):
+        if command[0] == "ps" and command[2] == "123" and "ppid=" in command:
+            return completed(0, " 1 devin daemon run --for-client\n")
+        if command[0] == "ps" and command[2] == "1":
+            return completed(0, "launchd\n")
+        if command[0] == "lsof":
+            return completed(0, str(lock_path) + "\n")
+        raise AssertionError(command)
+
+    adapter = DevinAdapter(runner=runner, home=home)
+    adapter._probe_daemon_session = lambda target: {
+        "error": "",
+        "found": True,
+        "status": {},
+    }
+
+    activity = adapter.session_activity({"session_id": "test-session", "cwd": str(tmp_path)})
+    assert activity.state == "unknown"
+    assert "did not expose turn state" in activity.detail
+
+
+def test_only_print_mode_lock_holders_are_turn_processes(tmp_path):
+    print_child = LockInfo(
+        pid=200,
+        command="/Users/me/.local/bin/devin acp --process-model=in-process",
+        path=tmp_path / "session.lock",
+        parent_pid=100,
+        parent_command="devin --process-model=in-process -r test-session -p -- wake",
+    )
+    desktop_host = LockInfo(
+        pid=300,
+        command="/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin acp",
+        path=tmp_path / "session.lock",
+        parent_pid=299,
+        parent_command="/Applications/Devin.app/Contents/MacOS/Devin",
+    )
+
+    assert lock_represents_turn(print_child) is True
+    assert lock_represents_turn(desktop_host) is False
+
+
+def test_daemon_probe_uses_acp_session_list(tmp_path):
+    fake_devin = tmp_path / "fake-devin"
+    fake_devin.write_text(
+        """#!/usr/bin/env python3
+import json
+import sys
+
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method = message.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": 1}
+    elif method == "session/list":
+        result = {
+            "sessions": [
+                {
+                    "sessionId": "test-session",
+                    "_meta": {"cognition.ai/daemon/sessionStatus": {"held": True, "state": "working"}},
+                }
+            ]
+        }
+    else:
+        result = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}) + "\\n")
+    sys.stdout.flush()
+""",
+        encoding="utf-8",
+    )
+    fake_devin.chmod(0o755)
+    adapter = DevinAdapter(home=tmp_path / "home")
+    target = {"session_id": "test-session", "cwd": str(tmp_path), "devin_executable": str(fake_devin)}
+
+    probe = adapter._probe_daemon_session(target)
+
+    assert probe["error"] == ""
+    assert probe["found"] is True
+    assert probe["status"] == {"held": True, "state": "working"}
 
 
 def test_duplicate_notify_exits_without_injection(tmp_path):

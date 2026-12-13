@@ -165,14 +165,18 @@ notes are ready, or the rotation was already forced — the `PostToolUse` hook
 answers with a Claude-format `continue: false`, which cancels the turn at the
 next tool boundary; running subagents park with their state intact. The
 interrupted work is not lost: it lives in worktrees, commits and the handoff
-notes the successor starts from. The hard fallback: wake clients run
-in-process, so the process holding the session lock *is* the process whose
-life is the turn, and once the rotation has been pending an hour the executor
-terminates it — ordinary process management, no scan machinery. Turns predating
-that process model end a different way: the executor closes the old session's
-clients *before* rotating rather than after, and the shared daemon cancels a
-turn when its client dies. A turn wedged inside a single never-ending tool
-call cannot be reached by the hook and is ended by the fallback instead.
+notes the successor starts from. The hard fallback uses the daemon's client
+lifecycle: the executor reads the daemon-hosted session status through Devin's
+ACP interface and, once the rotation has been pending an hour, closes every
+lane client attached to the old session. The daemon releases the turn when its
+last client disconnects. ACP `session/cancel` is scoped to the client that
+started the prompt, so a separate agentpost process cannot use it as an
+administrative cancel. A legacy in-process print client can still be
+identified through its parent process and terminated safely. Foreign
+interactive ACP hosts — notably Devin Desktop's shared process — are never
+killed, because they may host unrelated sessions; if one has captured a role
+session exclusively, the executor reports the blockage and waits instead of
+pretending it can safely interrupt it.
 
 ## Finishing a team: teardown
 
@@ -236,8 +240,8 @@ role, and send the first letter of the next round.
 - `duty` is one or two sentences inline; `duty_file` (relative to the team
   root) is for longer texts. Use exactly one of them.
 - Optional per-role or in `defaults`: `sandbox` (default true),
-  `permission_mode`, `process_model` (unset: wake-ups and session creation run
-  in-process, interactive windows in the shared daemon),
+  `permission_mode`, `process_model` (unset: session creation, wake-ups and
+  interactive windows all use the shared daemon),
   `respect_workspace_trust` (default false), `model`, `devin_executable`,
   `harness` (default `devin`).
 - Optional per-role `worktree`: declarative git worktree creation. `cwd` is
@@ -371,15 +375,18 @@ Logs are in `state/notify.log` and `state/watchdog.log`.
 The Devin adapter does not treat exit code 0 as proof of delivery. It also
 checks the combined output for known busy or transport failure text such as
 `Wait for the current turn`; those attempts are retried with bounded backoff.
-Before injecting, it inspects the Devin session lock and avoids in-process
-clients that still hold the session open. If the lock does not clear within
-the bounded lock retry window, `notify` exits 5 so a later watchdog round can
-try again.
+Before injecting, it inspects the Devin session lock and avoids external
+in-process clients that still hold the session open; the shared daemon's own
+lock is not exclusive and does not block delivery. If an exclusive lock does
+not clear within the bounded lock retry window, `notify` exits 5 so a later
+watchdog round can try again.
 
 Windows must be opened in daemon mode (`--process-model=daemon`, which the
 generated launchers use): only then can other processes append messages to the
 same session while you chat in it. A window opened in plain in-process mode
-holds the session lock and blocks wake-ups.
+holds the session lock and blocks wake-ups. Wake-ups and session creation use
+the same daemon model by default, so an open lane window no longer makes
+delivery impossible.
 
 ## Migrating a v0 root
 

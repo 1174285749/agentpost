@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from .adapters import WakeAdapter, create_adapter
+from .adapters import SessionActivity, WakeAdapter, create_adapter, lock_represents_turn
 from .mailbox import LockUnavailable, atomic_write_text, clean_scalar, interprocess_lock, validate_role
 from .notify import child_environment, queue_notification, timestamp
 from .team import Team, TeamError, backup_file, load_state, load_team, open_mailbox, session_id_for
@@ -39,10 +39,11 @@ FORCE_AFTER_EXTRA_COMPACTIONS = 2
 # hooks predate the request never see it, which is what the interrupt below covers)
 FORCE_STOP_GRACE_SECONDS = 30 * 60.0
 # out-of-band fallback, also measured from the rotation request: after this long
-# the process holding the session lock is terminated. In-process wake clients
-# make the lock holder the process whose life is the turn, which the in-band
-# stop cannot reach for sessions started before the hook existed, or turns
-# wedged inside a single tool call.
+# the executor closes every lane client attached to the old session. In the
+# daemon model the turn is released when its last client disconnects. Legacy
+# in-process print turns whose lock holder really is the turn process are still
+# terminated; foreign interactive clients (such as Devin Desktop's shared ACP
+# host) are never killed.
 FORCE_INTERRUPT_SECONDS = 60 * 60.0
 
 
@@ -507,6 +508,17 @@ def clear_request(root: Path, role: str) -> None:
             pass
 
 
+def adapter_session_activity(adapter: WakeAdapter, target: Dict[str, object]) -> SessionActivity:
+    activity_fn = getattr(adapter, "session_activity", None)
+    if callable(activity_fn):
+        return activity_fn(target)
+    locked = adapter.active_lock(target)
+    if locked is not None:
+        pid = getattr(locked, "pid", 0)
+        return SessionActivity("external", "session is held by pid %s" % pid, locked)
+    return SessionActivity("idle")
+
+
 def execute_rotation(
     root: Path,
     role: str,
@@ -525,15 +537,18 @@ def execute_rotation(
 ) -> int:
     """Wait for the old session to go idle, then replace it. Idempotent per role.
 
-    Wake clients run in-process, so the session lock names the process whose
-    life is the turn: active_lock is the idle signal and terminating it ends
-    the turn. A turn that never ends (background subagents and incoming
-    completions keep resuming it) would starve the rotation forever, so once
-    the rotation has been pending for force_interrupt — measured from the
-    request marker, so a long-wedged rotation fires at once in a freshly
-    started executor — and rotation_overdue justifies it, the lock holder is
-    terminated. The session itself is kept; the successor picks the work up
-    from the handoff notes, worktrees and commits.
+    Daemon-hosted turns are observed through the Devin ACP session metadata:
+    the lock file names the long-lived shared daemon rather than the turn, so
+    it cannot serve as a busy/idle signal. A turn that never ends would starve
+    the rotation forever, so once the rotation has been pending for
+    force_interrupt — measured from the request marker, so a long-wedged
+    rotation fires at once in a freshly started executor — and rotation_overdue
+    justifies it, the executor closes every lane client attached to the old
+    session; in the daemon model the turn is released when its last client
+    disconnects. Legacy in-process print clients are still ended through their
+    lock-holder process; foreign interactive clients are reported but never
+    killed. The session itself is kept; the successor picks the work up from
+    the handoff notes, worktrees and commits.
     """
 
     from .lifecycle import reset_role
@@ -558,20 +573,15 @@ def execute_rotation(
             old_session = clean_scalar(target.get("session_id", ""))
             adapter = adapter or create_adapter(target.get("adapter", "devin"))
             waited = 0.0
+            uninterruptible_reported = False
             while True:
-                lock_info = adapter.active_lock(target)
-                if lock_info is None:
+                activity = adapter_session_activity(adapter, target)
+                if activity.state == "idle":
                     if session_id_for(root, role) != old_session:
                         emit("role %r was already rotated; nothing to do" % role)
                         clear_request(root, role)
                         return 0
                     had_window = window_open_fn(old_session)
-                    # clients left on the old session end here rather than after the
-                    # swap: a turn hosted by the shared daemon is invisible to the
-                    # lock (the lock file names the daemon, not the turn), but its
-                    # client is not — and the daemon cancels the turn when the
-                    # client dies. Idle sessions have no clients, so this is a
-                    # no-op exactly when there is nothing to end.
                     closed = close_windows_fn(root, old_session)
                     if closed:
                         emit(
@@ -586,12 +596,43 @@ def execute_rotation(
                 except OSError:
                     request_age = 0.0
                 if request_age >= force_interrupt and rotation_overdue(root, role):
-                    ref = ProcessRef(lock_info.pid, "devin", lock_info.command)
-                    terminate_fn([ref])
-                    emit(
-                        "interrupted the busy %r turn (pid %d): rotation has been pending %.0f minutes; "
-                        "the handoff notes cover the work it was doing" % (role, lock_info.pid, request_age / 60.0)
-                    )
+                    if activity.state in ("working", "unknown"):
+                        closed = close_windows_fn(root, old_session)
+                        if closed:
+                            emit(
+                                "closed old %r client(s) (pid %s) to interrupt the busy turn: rotation has been pending %.0f minutes"
+                                % (role, ", ".join(map(str, closed)), request_age / 60.0)
+                            )
+                        elif activity.lock is not None and lock_represents_turn(activity.lock):
+                            ref = ProcessRef(activity.lock.pid, "devin", activity.lock.command)
+                            terminate_fn([ref])
+                            emit(
+                                "interrupted the legacy in-process %r turn (pid %d): rotation has been pending %.0f minutes; "
+                                "the handoff notes cover the work it was doing" % (role, activity.lock.pid, request_age / 60.0)
+                            )
+                        elif not uninterruptible_reported:
+                            uninterruptible_reported = True
+                            emit(
+                                "cannot interrupt the busy %r turn automatically (%s); waiting for it to reach a boundary"
+                                % (role, activity.detail or "no interruptible client or turn handle")
+                            )
+                    elif activity.lock is not None and lock_represents_turn(activity.lock):
+                        ref = ProcessRef(activity.lock.pid, "devin", activity.lock.command)
+                        terminate_fn([ref])
+                        emit(
+                            "interrupted the legacy in-process %r turn (pid %d): rotation has been pending %.0f minutes; "
+                            "the handoff notes cover the work it was doing" % (role, activity.lock.pid, request_age / 60.0)
+                        )
+                    elif not uninterruptible_reported:
+                        uninterruptible_reported = True
+                        if activity.state == "external":
+                            detail = "foreign interactive clients are left alone"
+                        else:
+                            detail = "session state could not be determined"
+                        emit(
+                            "%r session is not interruptible automatically (%s; %s)"
+                            % (role, activity.detail or activity.state, detail)
+                        )
                 if waited >= max_wait:
                     emit("role %r session stayed busy for %.0fs; rotation abandoned" % (role, waited))
                     return 5

@@ -32,14 +32,13 @@ def devin_executable(cfg) -> str:
     return getattr(cfg, "devin_executable", "") or "devin"
 
 
-def session_flags(cfg, default_process_model: str = "") -> List[str]:
+def session_flags(cfg, default_process_model: str = "daemon") -> List[str]:
     """Flags shared by session creation and window attachment.
 
-    The process model default belongs to the call site: print-mode turns
-    (creation, wake-ups) run in-process so the lock holder's life is the turn,
-    while interactive windows stay in the shared daemon so they do not hold
-    the session lock. An explicit process_model in the team config wins either
-    way.
+    The process model default belongs to the call site. Agentpost-owned
+    sessions normally use the shared daemon for both print-mode turns and
+    interactive windows, so a wake-up can join a session while its window is
+    open. An explicit process_model in the team config wins either way.
     """
 
     flags: List[str] = []
@@ -119,7 +118,7 @@ def create_session(cfg, prompt: str, runner: Runner = default_runner) -> str:
     cwd = cfg.cwd_path()
     executable = devin_executable(cfg)
     before = list_sessions(cwd, executable, runner)
-    command = [executable] + session_flags(cfg, "in-process") + ["-p", "--", prompt]
+    command = [executable] + session_flags(cfg, "daemon") + ["-p", "--", prompt]
     try:
         proc = runner(command, cwd=str(cwd))
     except OSError as exc:

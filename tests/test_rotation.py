@@ -5,6 +5,7 @@ import subprocess
 
 import pytest
 
+from agentpost.adapters import LockInfo, SessionActivity
 from agentpost.cli import main
 from agentpost.lifecycle import bootstrap_prompt, build_handoff
 from agentpost.mailbox import interprocess_lock
@@ -435,6 +436,99 @@ def test_execute_rotation_interrupts_a_turn_once_the_rotation_is_long_pending(te
     assert len(terminated) == 1
     assert terminated[0].pid == 777
     assert resets == ["dev"]
+
+
+def test_execute_rotation_interrupts_a_daemon_turn_by_closing_all_lane_clients(team):
+    """Regression: in the daemon model the lock belongs to the long-lived daemon,
+    but the turn is released once every client attached to the session disconnects."""
+    root, work = team
+    notes = notes_path(root, "dev")
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("goal: finish PR; worktree wt-1\n")
+    _age_request_marker(root, "dev", 2 * 3600)
+    resets, terminated, closed = [], [], []
+
+    class DaemonAdapter:
+        def __init__(self):
+            self.working = True
+
+        def active_lock(self, target):
+            return None
+
+        def session_activity(self, target):
+            return SessionActivity("working" if self.working else "idle", "daemon status")
+
+    adapter = DaemonAdapter()
+
+    def close_clients(r, session):
+        if not adapter.working:
+            return []
+        closed.append(session)
+        adapter.working = False
+        return [81296]
+
+    rc = execute_rotation(
+        root,
+        "dev",
+        adapter=adapter,
+        sleep=lambda seconds: None,
+        log=lambda line: None,
+        reset_fn=fake_reset(resets),
+        window_open_fn=lambda session: False,
+        open_window_fn=lambda launcher: None,
+        close_windows_fn=close_clients,
+        notify=lambda mailbox, role: None,
+        force_interrupt=30,
+        terminate_fn=lambda refs: terminated.extend(refs) or ([], []),
+    )
+
+    assert rc == 0
+    assert closed == ["sess-old"]
+    assert terminated == []
+    assert resets == ["dev"]
+
+
+def test_execute_rotation_never_kills_a_foreign_desktop_acp_host(team):
+    root, work = team
+    notes = notes_path(root, "dev")
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.write_text("goal: finish PR\n")
+    _age_request_marker(root, "dev", 2 * 3600)
+    resets, terminated = [], []
+    lock = LockInfo(
+        pid=3501,
+        command="/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin acp",
+        path=root / "session.lock",
+        parent_pid=3400,
+        parent_command="/Applications/Devin.app/Contents/MacOS/Devin",
+    )
+
+    class DesktopLockedAdapter:
+        def active_lock(self, target):
+            return lock
+
+        def session_activity(self, target):
+            return SessionActivity("external", "session is exclusively held by Devin Desktop", lock)
+
+    rc = execute_rotation(
+        root,
+        "dev",
+        adapter=DesktopLockedAdapter(),
+        sleep=lambda seconds: None,
+        log=lambda line: None,
+        reset_fn=fake_reset(resets),
+        window_open_fn=lambda session: False,
+        open_window_fn=lambda launcher: None,
+        close_windows_fn=lambda r, session: [],
+        notify=lambda mailbox, role: None,
+        max_wait=0,
+        force_interrupt=30,
+        terminate_fn=lambda refs: terminated.extend(refs) or ([], []),
+    )
+
+    assert rc == 5
+    assert terminated == [], "PID 3501 is shared desktop infrastructure, not this turn"
+    assert resets == []
 
 
 def test_execute_rotation_does_not_interrupt_without_notes_unless_forced(team):

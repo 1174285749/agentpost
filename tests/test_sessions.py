@@ -23,7 +23,7 @@ class Cfg:
     def __init__(self, root, **overrides):
         self.name = "coder"
         self.devin_executable = ""
-        self.process_model = "daemon"
+        self.process_model = ""
         self.sandbox = True
         self.respect_workspace_trust = False
         self.permission_mode = ""
@@ -76,7 +76,9 @@ def test_session_flags():
     assert flags[flags.index("--model") + 1] == "devin-1"
 
     bare = session_flags(Cfg(None, sandbox=False, respect_workspace_trust=True, process_model=""))
-    assert bare == []
+    assert bare == ["--process-model=daemon"]
+    explicit = session_flags(Cfg(None, sandbox=False, respect_workspace_trust=True, process_model="in-process"))
+    assert explicit == ["--process-model=in-process"]
 
 
 def test_create_session_diffs_devin_list(tmp_path):
@@ -90,6 +92,7 @@ def test_create_session_diffs_devin_list(tmp_path):
     assert len(print_commands) == 1
     assert print_commands[0][-1] == "bootstrap prompt"
     assert print_commands[0][0] == "devin"
+    assert "--process-model=daemon" in print_commands[0]
 
 
 def test_create_session_failure_and_ambiguity_are_honest(tmp_path):
