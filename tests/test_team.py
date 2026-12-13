@@ -48,7 +48,7 @@ def test_save_and_load_team_roundtrip(tmp_path):
     assert team.role("planner").sandbox is True
     assert team.role("coder").sandbox is False
     assert team.role("coder").respect_workspace_trust is False
-    assert team.role("coder").process_model == "daemon"
+    assert team.role("coder").process_model == "", "unset: wakes default to in-process, windows to daemon"
 
 
 def test_duty_file_is_read_relative_to_root(tmp_path):
@@ -124,7 +124,7 @@ def test_team_mailbox_routing_and_roles(tmp_path):
     assert target["session_id"] == "sess-9"
     assert target["cwd"] == str(work)
     assert target["sandbox"] is False
-    assert target["process_model"] == "daemon"
+    assert not target.get("process_model"), "unset config stays unset so the wake adapter picks in-process"
 
 
 def test_team_mailbox_without_session_errors_honestly(tmp_path):

@@ -74,7 +74,9 @@ def test_zero_exit_with_busy_output_is_failure_and_is_retried(tmp_path):
     assert len(calls) == 2
 
 
-def test_permanent_failure_falls_back_to_daemon_process_model(tmp_path):
+def test_wake_clients_run_in_process_so_their_lock_is_the_turn(tmp_path):
+    """In-process is deliberate: the lock then names the process whose life is
+    the turn, which is what rotation's idle detection and interrupt rely on."""
     mailbox = Mailbox(tmp_path)
     mailbox.init(["alpha"])
     configure_target(mailbox, process_model="")
@@ -83,8 +85,6 @@ def test_permanent_failure_falls_back_to_daemon_process_model(tmp_path):
 
     def runner(command, **kwargs):
         commands.append(command)
-        if len(commands) == 1:
-            return completed(1, "Error: permanent configuration problem")
         return completed(0, "delivered")
 
     adapter = DevinAdapter(runner=runner, home=tmp_path / "home")
@@ -93,9 +93,9 @@ def test_permanent_failure_falls_back_to_daemon_process_model(tmp_path):
     )
 
     assert result == 0
-    assert len(commands) == 2
-    assert not any(item.startswith("--process-model") for item in commands[0])
-    assert "--process-model=daemon" in commands[1]
+    assert len(commands) == 1
+    assert "--process-model=in-process" in commands[0]
+    assert "daemon" not in " ".join(commands[0])
 
 
 def test_open_letters_are_rescanned_during_retries(tmp_path):

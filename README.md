@@ -159,19 +159,20 @@ is kept, not deleted; `reset` remains the manual way to replace a session.
 Roles are also told to run independent pieces of work in parallel with
 background subagents. Inside a notification turn the turn simply lasts until
 those subagents finish — which can be never, since each completion resumes the
-turn. Such a turn has to be ended from the inside: the agent loop of a
-daemon-model session lives in the shared daemon, so killing the print-mode
-client does not stop it (the turn runs on, detached, and would keep working in
-the retired session). Instead, once the rotation request is thirty minutes old
-and interrupting is justified — the handoff notes are ready, or the rotation
-was already forced — the `PostToolUse` hook answers with a Claude-format
-`continue: false`, which cancels the turn at the next tool boundary; running
-subagents park with their state intact. The interrupted work is not lost: it
-lives in worktrees, commits and the handoff notes the successor starts from.
-As a fallback for sessions whose turn runs inside the client itself, the
-executor also terminates the process holding the session lock once the same
-grace expires. A turn wedged inside a single never-ending tool call cannot be
-reached by either mechanism and is abandoned after six hours.
+turn. Two layers end such a turn. The gentle one first: once the rotation
+request is thirty minutes old and interrupting is justified — the handoff
+notes are ready, or the rotation was already forced — the `PostToolUse` hook
+answers with a Claude-format `continue: false`, which cancels the turn at the
+next tool boundary; running subagents park with their state intact. The
+interrupted work is not lost: it lives in worktrees, commits and the handoff
+notes the successor starts from. The hard fallback: wake clients run
+in-process, so the process holding the session lock *is* the process whose
+life is the turn, and once the rotation has been pending an hour the executor
+terminates it — ordinary process management, no scan machinery. Turns predating
+that process model end a different way: the executor closes the old session's
+clients *before* rotating rather than after, and the shared daemon cancels a
+turn when its client dies. A turn wedged inside a single never-ending tool
+call cannot be reached by the hook and is ended by the fallback instead.
 
 ## Finishing a team: teardown
 
@@ -235,7 +236,8 @@ role, and send the first letter of the next round.
 - `duty` is one or two sentences inline; `duty_file` (relative to the team
   root) is for longer texts. Use exactly one of them.
 - Optional per-role or in `defaults`: `sandbox` (default true),
-  `permission_mode`, `process_model` (default `daemon`),
+  `permission_mode`, `process_model` (unset: wake-ups and session creation run
+  in-process, interactive windows in the shared daemon),
   `respect_workspace_trust` (default false), `model`, `devin_executable`,
   `harness` (default `devin`).
 - Optional per-role `worktree`: declarative git worktree creation. `cwd` is

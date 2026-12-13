@@ -77,7 +77,12 @@ class DevinAdapter(WakeAdapter):
         configured = clean_scalar(target.get("process_model", ""))
         if configured:
             return [configured]
-        return [None, "daemon"]
+        # in-process on purpose: the process hosting the agent is the process
+        # holding the session lock, so lifecycle management (idle detection,
+        # interrupting a wedged turn) is ordinary process management. In the
+        # shared-daemon model the turn outlives any client and the lock file
+        # names the daemon, which made both impossible.
+        return ["in-process"]
 
     def session_lock_path(self, session_id: str) -> Path:
         return self.home / ".local" / "share" / "devin" / "cli" / "session_locks" / (session_id + ".lock")

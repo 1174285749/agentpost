@@ -146,7 +146,7 @@ class RoleConfig:
         self.harness = clean_scalar(merged.get("harness", "")) or "devin"
         self.sandbox = bool(merged.get("sandbox", True))
         self.permission_mode = clean_scalar(merged.get("permission_mode", ""))
-        self.process_model = clean_scalar(merged.get("process_model", "")) or "daemon"
+        self.process_model = clean_scalar(merged.get("process_model", ""))
         self.respect_workspace_trust = bool(merged.get("respect_workspace_trust", False))
         self.devin_executable = clean_scalar(merged.get("devin_executable", ""))
         self.model = clean_scalar(merged.get("model", ""))
