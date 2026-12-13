@@ -150,9 +150,12 @@ notifications meanwhile, archives the rotation letter, creates the new session
 (it reads the notes, the compaction summaries, the generated handoff and open
 letters first), closes any interactive window still attached to the old
 session (only the client process ends), reopens the role's window for the new
-session if one was open, and re-notifies open letters. Its log is
-`state/rotate.log`. The old session's history is kept, not deleted; `reset`
-remains the manual way to replace a session.
+session if one was open, and wakes it through a kickoff letter: an instruction
+to read the handoff notes and continue the open work. The letter guarantees
+the wake-up even when no other mail is open, and the watchdog keeps retrying
+until it is archived. The executor's log is `state/rotate.log`. The old
+session's history is kept, not deleted; `reset` remains the manual way to
+replace a session.
 
 Roles are also told to run independent pieces of work in parallel with
 background subagents. Inside a notification turn the turn simply lasts until

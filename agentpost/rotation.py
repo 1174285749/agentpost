@@ -191,6 +191,25 @@ def rotation_letter_body(root: Path, role: str, count: int) -> str:
     )
 
 
+def kickoff_letter_body(root: Path, role: str) -> str:
+    handoff = Path(root) / "state" / "handoff" / (role + ".md")
+    return "\n".join(
+        [
+            "The previous session for this role was replaced after repeated context compaction;",
+            "you are its fresh successor and inherit all open work.",
+            "",
+            "Before anything else:",
+            "1. Read the handoff notes kept current by the previous session: %s" % notes_path(root, role),
+            "2. Read the handoff overview generated for the takeover: %s" % handoff,
+            "   (it lists recent letters and the open ones you must process).",
+            "3. Continue the open work described there, then handle any other open letters.",
+            "",
+            "Archive this letter once you have read the notes; it carries no task of its own.",
+            "Do not request another handoff: the move to a fresh session is already complete.",
+        ]
+    )
+
+
 def record_compaction(
     root: Path, payload: str, notify: Callable = queue_notification, rotate: Optional[Callable] = None
 ) -> None:
@@ -466,6 +485,13 @@ def execute_rotation(
                     return 5
                 sleep(ROTATE_POLL_SECONDS)
                 waited += ROTATE_POLL_SECONDS
+            mailbox.send(
+                to=role,
+                sender="agentpost",
+                message_type="instruction",
+                subject="handoff complete: you are the fresh session for this role",
+                body=kickoff_letter_body(root, role),
+            )
             clear_request(root, role)
             closed = close_windows_fn(root, old_session)
             if closed:
@@ -474,8 +500,9 @@ def execute_rotation(
                 cfg = load_team(root).role(role)
                 open_window_fn(write_launcher(root, cfg, new_session))
                 emit("opened a window for the new %r session" % role)
-            if mailbox.has_open(role):
-                notify(mailbox, role)
+            # the kickoff letter guarantees the successor is woken even when no other
+            # mail is open; if this wake-up fails to land, the watchdog retries it
+            notify(mailbox, role)
             return 0
     except LockUnavailable:
         emit("rotation for %r is already running; skipping duplicate" % role)

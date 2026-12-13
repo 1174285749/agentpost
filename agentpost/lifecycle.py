@@ -109,9 +109,9 @@ def bootstrap_prompt(root: Path, team: Team, cfg, handoff: Optional[Path] = None
     if handoff is not None:
         lines.extend(
             [
-                "You are taking over this role from a previous session. Before anything else,",
-                "read the handoff notes at %s and the recent letters it points to," % handoff,
-                "then continue any open work.",
+                "You are taking over this role from a previous session. When you start working,",
+                "first read the handoff notes at %s and the recent letters it points to," % handoff,
+                "then continue any open work; the handoff letter in your inbox is the first work item.",
                 "",
             ]
         )

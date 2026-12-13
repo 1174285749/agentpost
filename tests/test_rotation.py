@@ -318,7 +318,7 @@ def test_execute_rotation_waits_for_idle_session_then_resets_and_reopens_window(
     assert not (due_dir(root) / "dev").exists()
     still_open = [letter.message_id for letter in open_mailbox(root).open_letters("dev")]
     assert rotation_letter not in still_open
-    assert len(still_open) == 1
+    assert len(still_open) == 2  # the user's pending letter plus the kickoff letter
     assert len(sleeps) == 2
     assert resets == ["dev"]
     assert session_id_for(root, "dev") == "sess-new"
@@ -348,6 +348,38 @@ def test_execute_rotation_yields_to_running_notifier_and_gives_up_after_max_wait
     assert len(sleeps) == 2
 
 
+def test_execute_rotation_wakes_the_successor_with_a_kickoff_letter_even_when_the_mailbox_is_empty(team):
+    """Bug: a rotation landing on an empty mailbox used to leave the fresh session asleep forever."""
+    root, work = team
+    resets, notified = [], []
+    open_mailbox(root)  # no letters at all besides none
+
+    rc = execute_rotation(
+        root,
+        "dev",
+        adapter=FakeAdapter(busy_checks=0),
+        sleep=lambda seconds: None,
+        log=lambda line: None,
+        reset_fn=fake_reset(resets),
+        window_open_fn=lambda session: False,
+        open_window_fn=lambda launcher: None,
+        close_windows_fn=lambda r, session: [],
+        notify=lambda mailbox, role: notified.append(role),
+    )
+
+    assert rc == 0
+    assert notified == ["dev"], "the successor must be woken even though the mailbox was empty before"
+    letters = open_mailbox(root).open_letters("dev")
+    assert len(letters) == 1
+    kickoff = letters[0]
+    assert kickoff.sender == "agentpost"
+    assert "rotate" not in kickoff.subject  # must not be mistaken for a rotation request
+    body = kickoff.path.read_text()
+    assert str(notes_path(root, "dev")) in body
+    assert str(root / "state" / "handoff" / "dev.md") in body
+    assert "Archive this letter" in body
+
+
 def test_handoff_points_to_notes_and_prompts_teach_parallel_work(team):
     root, work = team
     notes = notes_path(root, "dev")
@@ -366,6 +398,17 @@ def test_handoff_points_to_notes_and_prompts_teach_parallel_work(team):
     assert "## Working style" in roster
     assert "background subagents" in roster
     assert "<your role>-notes.md" in roster
+
+
+def test_bootstrap_handoff_defers_work_to_letters_instead_of_contradicting_the_ready_reply(team):
+    root, work = team
+    loaded = load_team(root)
+    handoff = root / "state" / "handoff" / "dev.md"
+    prompt = bootstrap_prompt(root, loaded, loaded.role("dev"), handoff=handoff)
+    assert "AGENTPOST_ROLE_READY dev" in prompt
+    assert "when you start working" in prompt.lower()
+    assert str(handoff) in prompt
+    assert "Before anything else" not in prompt
 
 
 def test_close_session_windows_ends_only_interactive_clients_of_that_session(team):
