@@ -165,6 +165,9 @@ class WakeAdapter:
     def wake(self, target: Dict[str, object], prompt: str, process_model: Optional[str] = None) -> WakeResult:
         raise NotImplementedError
 
+    def close(self) -> None:
+        """Release resources kept between calls, such as a reused status connection."""
+
 
 class DevinAdapter(WakeAdapter):
     """Inject a wake-up prompt into an existing Devin CLI session.
@@ -191,6 +194,9 @@ class DevinAdapter(WakeAdapter):
     def __init__(self, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run, home: Optional[Path] = None):
         self.runner = runner
         self.home = home or Path.home()
+        self._status_rpc: Optional[_AcpRpc] = None
+        self._status_rpc_key: Optional[tuple] = None
+        self._status_request_id = 0
 
     def candidate_process_models(self, target: Dict[str, object]) -> List[Optional[str]]:
         configured = clean_scalar(target.get("process_model", ""))
@@ -302,50 +308,80 @@ class DevinAdapter(WakeAdapter):
         else:
             cwds.append(None)
 
-        try:
-            with _AcpRpc([executable, "acp", "--process-model=daemon"], raw_cwd or None) as rpc:
-                rpc.call(
-                    1,
-                    "initialize",
-                    {
-                        "protocolVersion": 1,
-                        "clientCapabilities": {},
-                        "clientInfo": {"name": "agentpost", "version": "0"},
-                    },
-                )
-                request_id = 2
-                for cwd in cwds:
-                    cursor = ""
-                    for _ in range(20):
-                        params: Dict[str, object] = {}
-                        if cwd:
-                            params["cwd"] = cwd
-                        if cursor:
-                            params["cursor"] = cursor
-                        listing = rpc.call(request_id, "session/list", params)
-                        request_id += 1
-                        sessions = listing.get("sessions", [])
-                        if not isinstance(sessions, list):
-                            sessions = []
-                        for entry in sessions:
-                            if not isinstance(entry, dict) or entry.get("sessionId") != session_id:
-                                continue
-                            result["found"] = True
-                            meta = entry.get("_meta", {})
-                            if isinstance(meta, dict):
-                                status = meta.get("cognition.ai/daemon/sessionStatus", {})
-                                if isinstance(status, dict):
-                                    result["status"] = status
-                            return result
-                        next_cursor = listing.get("nextCursor")
-                        if not next_cursor:
-                            break
-                        cursor = str(next_cursor)
-                    else:
-                        raise _AcpProbeError("session/list did not finish after 20 pages")
-        except (OSError, _AcpProbeError, ValueError, TypeError, subprocess.TimeoutExpired) as exc:
-            result["error"] = str(exc)
+        # Every newly initialized ACP client makes the Devin daemon restart the
+        # MCP servers of the sessions it hosts, which drops their live browser
+        # connections. Repeated probes (rotation polls every few seconds)
+        # therefore reuse one connection; a stale one is replaced once.
+        for attempt in range(2):
+            reused = self._status_rpc is not None and self._status_rpc_key == (executable, raw_cwd)
+            try:
+                rpc = self._status_connection(executable, raw_cwd)
+                status = self._find_session_status(rpc, cwds, session_id)
+            except (OSError, _AcpProbeError, ValueError, TypeError, subprocess.TimeoutExpired) as exc:
+                self.close()
+                if reused and attempt == 0:
+                    continue
+                result["error"] = str(exc)
+                return result
+            if status is not None:
+                result["found"] = True
+                result["status"] = status
+            return result
         return result
+
+    def _status_connection(self, executable: str, raw_cwd: str) -> _AcpRpc:
+        key = (executable, raw_cwd)
+        if self._status_rpc is not None and self._status_rpc_key == key:
+            return self._status_rpc
+        self.close()
+        rpc = _AcpRpc([executable, "acp", "--process-model=daemon"], raw_cwd or None)
+        self._status_rpc, self._status_rpc_key = rpc, key
+        rpc.call(
+            self._next_status_request_id(),
+            "initialize",
+            {
+                "protocolVersion": 1,
+                "clientCapabilities": {},
+                "clientInfo": {"name": "agentpost", "version": "0"},
+            },
+        )
+        return rpc
+
+    def _next_status_request_id(self) -> int:
+        self._status_request_id += 1
+        return self._status_request_id
+
+    def _find_session_status(self, rpc: _AcpRpc, cwds: List[Optional[str]], session_id: str) -> Optional[Dict[str, object]]:
+        for cwd in cwds:
+            cursor = ""
+            for _ in range(20):
+                params: Dict[str, object] = {}
+                if cwd:
+                    params["cwd"] = cwd
+                if cursor:
+                    params["cursor"] = cursor
+                listing = rpc.call(self._next_status_request_id(), "session/list", params)
+                sessions = listing.get("sessions", [])
+                if not isinstance(sessions, list):
+                    sessions = []
+                for entry in sessions:
+                    if not isinstance(entry, dict) or entry.get("sessionId") != session_id:
+                        continue
+                    meta = entry.get("_meta", {})
+                    status = meta.get("cognition.ai/daemon/sessionStatus", {}) if isinstance(meta, dict) else {}
+                    return status if isinstance(status, dict) else {}
+                next_cursor = listing.get("nextCursor")
+                if not next_cursor:
+                    break
+                cursor = str(next_cursor)
+            else:
+                raise _AcpProbeError("session/list did not finish after 20 pages")
+        return None
+
+    def close(self) -> None:
+        rpc, self._status_rpc, self._status_rpc_key = self._status_rpc, None, None
+        if rpc is not None:
+            rpc.close()
 
     def session_activity(self, target: Dict[str, object]) -> SessionActivity:
         probe = self._probe_daemon_session(target)

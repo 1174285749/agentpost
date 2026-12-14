@@ -488,6 +488,46 @@ def test_execute_rotation_interrupts_a_daemon_turn_by_closing_all_lane_clients(t
     assert resets == ["dev"]
 
 
+def test_execute_rotation_releases_the_status_connection_when_the_wait_ends(team):
+    root, work = team
+    resets = []
+
+    class PollingAdapter:
+        def __init__(self, states):
+            self.states = list(states)
+            self.polls = 0
+            self.closed = 0
+
+        def active_lock(self, target):
+            return None
+
+        def session_activity(self, target):
+            self.polls += 1
+            return SessionActivity(self.states.pop(0), "daemon status")
+
+        def close(self):
+            self.closed += 1
+
+    common = dict(
+        sleep=lambda seconds: None,
+        log=lambda line: None,
+        reset_fn=fake_reset(resets),
+        window_open_fn=lambda session: False,
+        open_window_fn=lambda launcher: None,
+        close_windows_fn=lambda r, session: [],
+        notify=lambda mailbox, role: None,
+        terminate_fn=lambda refs: ([], []),
+    )
+    rotated = PollingAdapter(["working", "working", "idle"])
+    assert execute_rotation(root, "dev", adapter=rotated, **common) == 0
+    assert rotated.polls == 3
+    assert rotated.closed >= 1
+
+    abandoned = PollingAdapter(["working"])
+    assert execute_rotation(root, "dev", adapter=abandoned, max_wait=0, **common) == 5
+    assert abandoned.closed >= 1
+
+
 def test_execute_rotation_never_kills_a_foreign_desktop_acp_host(team):
     root, work = team
     notes = notes_path(root, "dev")

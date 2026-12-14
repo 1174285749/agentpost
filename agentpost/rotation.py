@@ -519,6 +519,12 @@ def adapter_session_activity(adapter: WakeAdapter, target: Dict[str, object]) ->
     return SessionActivity("idle")
 
 
+def close_adapter(adapter: Optional[WakeAdapter]) -> None:
+    close_fn = getattr(adapter, "close", None)
+    if callable(close_fn):
+        close_fn()
+
+
 def execute_rotation(
     root: Path,
     role: str,
@@ -577,6 +583,7 @@ def execute_rotation(
             while True:
                 activity = adapter_session_activity(adapter, target)
                 if activity.state == "idle":
+                    close_adapter(adapter)
                     if session_id_for(root, role) != old_session:
                         emit("role %r was already rotated; nothing to do" % role)
                         clear_request(root, role)
@@ -657,3 +664,5 @@ def execute_rotation(
     except LockUnavailable:
         emit("rotation for %r is already running; skipping duplicate" % role)
         return 0
+    finally:
+        close_adapter(adapter)

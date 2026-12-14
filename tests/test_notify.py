@@ -2,6 +2,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from agentpost import adapters as adapters_module
 from agentpost.adapters import DevinAdapter, LockInfo, lock_represents_turn
 from agentpost.mailbox import Mailbox, interprocess_lock
 from agentpost.notify import Notifier, NotifyOptions, child_environment, notification_prompt
@@ -250,6 +251,81 @@ def test_daemon_session_activity_is_unknown_when_the_probe_fails(tmp_path):
 
     activity = adapter.session_activity({"session_id": "test-session", "cwd": str(tmp_path)})
     assert activity.state == "unknown"
+
+
+class FakeAcpConnections:
+    """Stands in for `devin acp` status clients; each instance is one new client."""
+
+    def __init__(self, statuses, fail_on_call=None):
+        self.statuses = list(statuses)
+        self.fail_on_call = fail_on_call
+        self.created = []
+        self.closed = 0
+
+    def __call__(self, command, cwd, timeout=12.0):
+        owner = self
+
+        class Connection:
+            def __init__(self):
+                self.methods = []
+                self.ids = []
+                owner.created.append(self)
+
+            def call(self, request_id, method, params):
+                self.methods.append(method)
+                self.ids.append(request_id)
+                if owner.fail_on_call is not None and (len(owner.created), len(self.methods)) == owner.fail_on_call:
+                    raise adapters_module._AcpProbeError("ACP process exited before answering %s" % method)
+                if method == "initialize":
+                    return {}
+                status = owner.statuses.pop(0)
+                return {"sessions": [{"sessionId": "test-session", "_meta": {"cognition.ai/daemon/sessionStatus": status}}]}
+
+            def close(self):
+                owner.closed += 1
+
+        return Connection()
+
+
+def test_repeated_daemon_probes_reuse_one_acp_client(tmp_path, monkeypatch):
+    """Regression: every new ACP client made the daemon restart the MCP servers
+    of all hosted sessions, dropping their live browser connections."""
+    fake = FakeAcpConnections([{"held": True, "state": "working"}] * 3)
+    monkeypatch.setattr(adapters_module, "_AcpRpc", fake)
+    adapter = DevinAdapter(home=tmp_path / "home")
+    target = {"session_id": "test-session", "cwd": str(tmp_path)}
+
+    states = [adapter.session_activity(target).state for _ in range(3)]
+
+    assert states == ["working", "working", "working"]
+    assert len(fake.created) == 1
+    assert fake.created[0].methods.count("initialize") == 1
+    assert len(set(fake.created[0].ids)) == len(fake.created[0].ids)
+    adapter.close()
+    assert fake.closed == 1
+
+
+def test_a_dead_reused_acp_client_is_replaced_once(tmp_path, monkeypatch):
+    fake = FakeAcpConnections([{"held": True, "state": "working"}, {"held": True, "state": "idle"}], fail_on_call=(1, 3))
+    monkeypatch.setattr(adapters_module, "_AcpRpc", fake)
+    adapter = DevinAdapter(home=tmp_path / "home")
+    target = {"session_id": "test-session", "cwd": str(tmp_path)}
+
+    assert adapter.session_activity(target).state == "working"
+    assert adapter.session_activity(target).state == "idle"
+    assert len(fake.created) == 2
+    assert fake.closed == 1
+
+
+def test_a_failing_fresh_acp_client_is_reported_not_retried(tmp_path, monkeypatch):
+    fake = FakeAcpConnections([], fail_on_call=(1, 1))
+    monkeypatch.setattr(adapters_module, "_AcpRpc", fake)
+    adapter = DevinAdapter(home=tmp_path / "home")
+
+    activity = adapter.session_activity({"session_id": "test-session", "cwd": str(tmp_path)})
+
+    assert activity.state == "unknown"
+    assert len(fake.created) == 1
 
 
 def test_missing_daemon_turn_state_is_unknown_when_the_daemon_holds_the_session(tmp_path):
